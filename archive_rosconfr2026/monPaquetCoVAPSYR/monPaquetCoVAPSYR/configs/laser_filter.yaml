@@ -1,0 +1,10 @@
+scan_to_scan_filter_chain:
+  ros__parameters:
+    filter1:
+      name: angle_filter
+      type: laser_filters/LaserScanAngularBoundsFilterInverted
+      params:
+        # Les angles sont en radians. 
+        # On garde un cône de 180° vers l'avant (-90° à +90°), 0 rad = avant du LiDAR en général)
+        lower_angle: -1.5708
+        upper_angle: 1.5708

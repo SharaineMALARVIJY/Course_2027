@@ -4,7 +4,7 @@
 ## global (changements)
 - communication bidirectionnelle sur UART (commandes/configuration - capteurs/boutons) rigoureuse, sans problèmes de corruption de buffers, ni bloquages gênants des threads et optimisation cpu
     commandes : direction et vitesse
-    capteurs : la vitesse (non signée), l'ultrason (SRF10), l'IMU BNO055 (angles roll, pitch, yaw) et la tension batterie.
+    capteurs : la vitesse (si possible signée), l'ultrason (SRF10), l'IMU BNO055 (angles roll, pitch, yaw) et la tension batterie.
     bouttons : 1 et 2
     configuration : paramètres actifs -> paramètres de l'asservissement, offset/limite direction, réglages esc min/max
 
