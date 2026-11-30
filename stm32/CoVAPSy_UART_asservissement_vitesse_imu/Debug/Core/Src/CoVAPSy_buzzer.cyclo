@@ -1,0 +1,4 @@
+../Core/Src/CoVAPSy_buzzer.c:12:6:buzzer_start_frequency_Hz	1
+../Core/Src/CoVAPSy_buzzer.c:20:6:buzzer_start	1
+../Core/Src/CoVAPSy_buzzer.c:24:6:buzzer_stop	1
+../Core/Src/CoVAPSy_buzzer.c:28:6:buzzer_gamme	1
