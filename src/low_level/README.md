@@ -69,8 +69,8 @@ absolu.
 
 ## Mise à jour du code sur la voiture
 
-Dans un terminal distant, vérifier que le clone est propre, récupérer
-les commits de la branche et reconstruire avant de relancer les nœuds.
+Dans un terminal distant, vérifier que le clone est propre, puis récupérer
+les commits de la branche avant de relancer les nœuds.
 
 ```sh
 cd ~/ros2_ws
@@ -79,9 +79,13 @@ git branch --show-current
 git pull --ff-only
 git log -1 --oneline
 source /opt/ros/jazzy/setup.bash
-colcon build --symlink-install --packages-up-to low_level
 source install/setup.bash
 ```
+
+Avec une installation `--symlink-install`, un changement limité à un fichier
+Python existant est pris en compte au prochain lancement. Si de nouveaux
+fichiers doivent être installés par le paquet, par exemple un nouveau YAML
+de profil, relancer `colcon build --symlink-install --packages-select low_level`.
 
 Si le dépôt contient des modifications locales ou si la branche diffère,
 les examiner avant le pull. Pour actualiser un pilote déjà importé,
@@ -95,9 +99,82 @@ distincte du pull Git et du build ROS 2.
 ros2 launch low_level car_bringup.launch.py
 ```
 
-Le lancement démarre le lidar C1, le pont STM32 et l’odométrie. Pour vérifier
-le STM32 seul sur la voiture, utiliser `ros2 run low_level stm32_uart_bridge`,
-puis `ros2 topic echo /stm32_read` dans un autre terminal.
-Le pont utilise le port historique `/dev/ttyACM0` à 115200 bauds,
-souscrit à `cmd_ackermann` et publie `stm32_read`. Le lancement historique
-du filtre laser dépendait d'un YAML absent de la copie récupérée.
+Le lancement démarre le lidar C1, le bridge STM32 et l’odométrie.
+Pour lancer uniquement le bridge, charger l’environnement ROS du workspace,
+puis utiliser l’une de ces commandes.
+
+```sh
+ros2 run low_level stm32_uart_bridge
+ros2 run low_level stm32_uart_bridge --ros-args -p profil:=Sorbonne1
+```
+
+Le paramètre de lancement `profil` vaut `Sorbonne1` par défaut. Le bridge
+charge [`config/sorbonne1.yaml`](config/sorbonne1.yaml) depuis le répertoire
+partagé du paquet ROS. Le nom du fichier est dérivé du nom de profil en
+minuscules. Pour observer la télémétrie depuis un autre terminal :
+
+```sh
+ros2 topic echo /stm32_read
+ros2 topic hz /stm32_read
+```
+
+## Fonctionnement du bridge STM32
+
+- UART sur `/dev/ttyACM0` à 115200 bauds, 8N1. La lecture conserve les
+  fragments jusqu’à la fin de ligne et l’écriture est bornée à 50 ms.
+- Le bridge souscrit à `cmd_ackermann` (`ackermann_msgs/msg/AckermannDrive`).
+  Il transmet une commande par message reçu. La trame fixe `v04250d090\r`
+  encode ici 0,25 m/s et 0° avant calibration STM32. Les cinq chiffres
+  de vitesse représentent les mm/s avec un offset de 4000 et les trois
+  chiffres de direction représentent les degrés avec un offset de 90.
+  Les valeurs hors capacité de ces champs sont ignorées et signalées.
+- Le STM32 émet la télémétrie `v…u…b…y…w…\r\n` autour de 20 Hz.
+  Le bridge la publie sur `stm32_read` (`std_msgs/msg/Float64MultiArray`).
+  L’ordre des sept valeurs est le suivant.
+
+| Index | Valeur | Unité |
+| --- | --- | --- |
+| 0 | Horodatage ROS, secondes | s |
+| 1 | Vitesse signée | m/s |
+| 2 | Champ ultrason, actuellement à zéro | brut |
+| 3 | Tension batterie | mV |
+| 4 | Cap avec signe ROS | rad |
+| 5 | Vitesse angulaire autour de Z | rad/s |
+| 6 | Horodatage ROS, partie nanosecondes | ns |
+
+Le watchdog est exécuté par TIM6. À l’expiration, le STM32 met l’ESC au
+neutre et commande le centre de direction. Seule une commande valide
+réarme le watchdog.
+
+## Profil véhicule
+
+Le bridge envoie le profil complet dès réception de la première trame
+de télémétrie. Le STM32 l’applique en bloc si la vitesse mesurée est nulle
+et si la propulsion est au neutre. Les plages ci-dessous sont contrôlées
+par le bridge. Le firmware contrôle le format UART, exige `Ti > 0` et
+un délai de watchdog non négatif, puis vérifie la condition d’arrêt.
+Une trame de profil est refusée si elle attend 700 ms ou plus dans la file
+de réception du STM32.
+
+| Paramètre ROS | Valeur Sorbonne1 | Valeurs acceptées par le bridge |
+| --- | --- | --- |
+| `nom_affiche` | `Sorbonne1 2027` | 1 à 16 caractères ASCII imprimables, virgule exclue |
+| `kp` | 0,050 | Décimal de 0 à 1 inclus |
+| `ti` | 0,4 s | Décimal de 0,05 à 10 s inclus |
+| `direction_centre_deg` | 0° | Entier, strictement entre les deux butées |
+| `direction_offset_deg` | −3° | Entier de −25° à +25° inclus |
+| `direction_gauche_deg` | +30° | Entier avec `centre < gauche ≤ +30°` |
+| `direction_droite_deg` | −30° | Entier avec `−30° ≤ droite < centre` |
+| `watchdog_ms` | 2000 ms | Entier de 100 à 10 000 ms inclus |
+
+À l’arrêt, on peut modifier un champ à la demande :
+
+```sh
+ros2 param set /stm32_uart_bridge kp 0.060
+```
+
+Le bridge renvoie le profil entier. La mise à jour du paramètre ROS est
+validée après confirmation du STM32. Le terminal affiche en `INFO` si
+le profil a été appliqué, refusé ou est resté sans réponse après une
+seconde. Le réglage reste en mémoire. Pour le retrouver au prochain
+lancement, modifier le YAML.

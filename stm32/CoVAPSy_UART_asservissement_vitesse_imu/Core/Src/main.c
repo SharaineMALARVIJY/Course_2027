@@ -42,10 +42,7 @@
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-#define BP_ENFONCE 0
-#define BP_RELACHE 1
 #define DISTANCE_1_TOUR_AXE_TRANSMISSION_MM 79
-#define ADDRESS_SRF10 0x70
 #define PROFIL_VALIDITE_MS 700U
 #define PROFIL_NOM_MAX 16
 #define UART_TRAME_MAX 80
@@ -53,6 +50,13 @@
 #define COMMANDE_LONGUEUR 10
 #define COMMANDE_FILE_TAILLE 8
 #define AFFICHAGE 1
+#define TELEMETRIE_PERIODE_MS 50U
+#define BATTERIE_PERIODE_MS 200U
+#define ECRAN_PERIODE_MS 250U
+#define IMU_CONFIG_PERIODE_MS 25U
+#define IMU_I2C_TIMEOUT_MS 5U
+#define ECRAN_I2C_TIMEOUT_MS 18U
+#define UART_TX_TIMEOUT_MS 10U
 
 //voitureraphael
 //#define DIR_TYPE 'H' //HERKULEX
@@ -161,8 +165,6 @@
 /* Private variables ---------------------------------------------------------*/
 
 /* USER CODE BEGIN PV */
-	uint8_t donnees_Tx_i2c[8];
-	uint8_t donnees_Rx_i2c[8];
 typedef struct {
 	char nom[PROFIL_NOM_MAX + 1];
 	float kp;
@@ -174,6 +176,7 @@ typedef struct {
 	uint32_t watchdog_ms;
 } Profil;
 
+// Profil de démarrage utilisé jusqu’à la première configuration acceptée.
 static Profil profil = {
 	.nom = "--CoVAPSy 2026--",
 	.kp = 0.050f,
@@ -196,6 +199,7 @@ static uint8_t caractere_recu;
 static uint8_t reception[UART_TRAME_MAX];
 static uint8_t reception_longueur;
 static uint8_t reception_rejetee;
+// L’ISR produit les trames terminées et la boucle principale libère les cases.
 static TrameCommande commandes[COMMANDE_FILE_TAILLE];
 static volatile uint8_t commande_ecriture;
 static volatile uint8_t commande_lecture;
@@ -209,15 +213,17 @@ static volatile int32_t direction_consigne_deg;
 float echelon_consigne_m_s = 2;
 float echelon_commande = 0.0;
 float commande;
-uint32_t echelon = 0;
 uint8_t drapeau;
 uint32_t i;
-int16_t roll, distance_US=0;
 uint8_t temp;
 static u8g_t u8g;
 uint32_t tensionBatterie;
 int8_t esc_state = 0;//état ESC: -2=Freine en Arrière, -1=Reverse, 0=Neutre, 1=Forward, 2=Freine en Avant
-int32_t vitesse_signee_mm_s = 0;
+#ifdef DEBUG
+// Lisibles par ST-LINK, sans changer le protocole UART.
+static uint8_t commande_a_mesurer;
+static volatile uint32_t delai_commandes_ms[3]; // nombre, minimum, maximum
+#endif
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -230,6 +236,108 @@ static void traiter_commandes_uart(void);
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
 
+// Conserver la phase des tâches et sauter les créneaux manqués sans rafale.
+static uint8_t periode_ecoulee(uint32_t maintenant, uint32_t *precedent, uint32_t periode)
+{
+	uint32_t ecoule = maintenant - *precedent;
+	if (ecoule < periode)
+		return 0;
+	*precedent += (ecoule / periode) * periode;
+	return 1;
+}
+
+static uint8_t lire_registres_imu(uint8_t registre, uint8_t *donnees, uint16_t longueur)
+{
+	return !__HAL_I2C_GET_FLAG(&hi2c1, I2C_FLAG_BUSY) &&
+	       HAL_I2C_Master_Transmit(&hi2c1, ADRESSE_BNO << 1, &registre, 1, IMU_I2C_TIMEOUT_MS) == HAL_OK &&
+	       HAL_I2C_Master_Receive(&hi2c1, ADRESSE_BNO << 1, donnees, longueur,
+	                              IMU_I2C_TIMEOUT_MS) == HAL_OK;
+}
+
+static void reinitialiser_imu(void)
+{
+	uint8_t declenchement[] = {0x3F, 32};
+	uint8_t etat;
+	lire_registres_imu(declenchement[0], &etat, 1);
+	HAL_Delay(500);
+	HAL_I2C_Master_Transmit(&hi2c1, ADRESSE_BNO << 1, declenchement,
+	                        sizeof declenchement, IMU_I2C_TIMEOUT_MS);
+	HAL_Delay(2000);
+}
+
+// Reprendre la configuration au prochain créneau si le capteur répond tard au démarrage.
+static uint8_t configurer_imu(void)
+{
+	static size_t indice;
+	static uint8_t configuration[][2] = {
+		{PAGE_SWAP, 0}, {MODE_REG, 0}, {PAGE_SWAP, 1},
+		{ACC_CONF, 0x08}, {GYR_CONF_0, 0x23}, {GYR_CONF_1, 0}, {MAG_CONF, 0x1B},
+		{PAGE_SWAP, 0}, {TEMP_SOURCE, 0x01}, {UNIT_SEL, 0x01}, {PWR_MODE, 0x00},
+		{MODE_REG, FUSION_MODE},
+	};
+
+	// Une transaction par appel, avec un intervalle entre les changements de mode.
+	if (indice < sizeof configuration / sizeof configuration[0]) {
+		if (__HAL_I2C_GET_FLAG(&hi2c1, I2C_FLAG_BUSY))
+			return 0;
+		if (HAL_I2C_Master_Transmit(&hi2c1, ADRESSE_BNO << 1, configuration[indice],
+		                            sizeof configuration[indice], IMU_I2C_TIMEOUT_MS) == HAL_OK)
+			++indice;
+		else
+			indice = 0;
+		return 0;
+	}
+
+	uint8_t mode;
+	if (lire_registres_imu(MODE_REG, &mode, 1) && (mode & 0x0F) == FUSION_MODE)
+		return 1;
+	indice = 0;
+	return 0;
+}
+
+static void lire_imu(int16_t *yaw, int16_t *gyro)
+{
+	// Le gyro Z et le cap Euler occupent quatre registres contigus.
+	uint8_t mesures[4];
+	if (lire_registres_imu(GYRO_Z_16bits, mesures, sizeof mesures)) {
+		*gyro = (int16_t)((uint16_t)mesures[1] << 8 | mesures[0]);
+		*yaw = (int16_t)((uint16_t)mesures[3] << 8 | mesures[2]);
+	}
+}
+
+// Interrompre le rafraîchissement courant au premier échec I²C.
+static uint8_t ecran_erreur;
+
+static uint8_t ecran_i2c(u8g_t *ecran, uint8_t message, uint8_t valeur, void *donnees)
+{
+	static uint8_t controle;
+	uint8_t longueur = valeur;
+	(void)ecran;
+	switch (message) {
+	case U8G_COM_MSG_INIT:
+		u8g_MicroDelay();
+		return 1;
+	case U8G_COM_MSG_ADDRESS:
+		controle = valeur == 0 ? 0 : 0x40;
+		u8g_10MicroDelay();
+		return 1;
+	case U8G_COM_MSG_WRITE_BYTE:
+		donnees = &valeur;
+		longueur = 1;
+		break;
+	case U8G_COM_MSG_WRITE_SEQ:
+	case U8G_COM_MSG_WRITE_SEQ_P:
+		break;
+	default:
+		return 1;
+	}
+	if (!ecran_erreur && (__HAL_I2C_GET_FLAG(&hi2c1, I2C_FLAG_BUSY) ||
+	    HAL_I2C_Mem_Write(&hi2c1, ADDRESS_TF051 << 1, controle, I2C_MEMADD_SIZE_8BIT,
+	                      donnees, longueur, ECRAN_I2C_TIMEOUT_MS) != HAL_OK))
+		ecran_erreur = 1;
+	return !ecran_erreur;
+}
+
 /* USER CODE END 0 */
 
 /**
@@ -241,11 +349,6 @@ int main(void)
 
   /* USER CODE BEGIN 1 */
 	uint8_t data_T_on[2],data_ACK[2];
-	uint32_t bp1,bp2,bp1_old=0,bp2_old=0;
-	echelon = 0.5;
-	uint32_t vitesse_a_envoyer;
-	char text[150];
-	uint32_t dc=1500;
 
   /* USER CODE END 1 */
 
@@ -289,13 +392,11 @@ int main(void)
 	buzzer_start();
 
 
-	bno055_init();
-//	uint8_t bno_id = bno055_lecture_8bits(BNO055_CHIP_ID);
-
-
-	///////////////////////////////////////////////////////////////////
-	tf051_init(&u8g);
-	echelon = 0;
+	reinitialiser_imu();
+	if (AFFICHAGE) {
+		u8g_InitComFn(&u8g, &u8g_dev_sh1106_128x64_i2c, ecran_i2c);
+		u8g_Begin(&u8g);
+	}
 	buzzer_start();
 	buzzer_start_frequency_Hz(440);
 	HAL_Delay(1000);
@@ -333,110 +434,71 @@ int main(void)
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
-	HAL_ADC_Start(&hadc2);
-  sprintf(text,"Consigne du type v(vitesse)d(direction)\r avec vitesse sur 5 caracteres et offset de 4000 et direction sur 3 v05000d100\r\n"); //Data to send
-  HAL_UART_Transmit(&huart2,(uint8_t*)text,strlen(text),10);// Sending in normal mode
-  //attente de la fin de la conversion ADC, si jamais ce n'est pas encore fini
-  		while (HAL_ADC_PollForConversion(&hadc2, 100) != HAL_OK);
-  		tensionBatterie = (uint32_t) (HAL_ADC_GetValue(&hadc2) * 2.53);
-
-	u8g_FirstPage(&u8g);
-	do {
-		u8g_SetFont(&u8g, u8g_font_profont12);
-		sprintf(text, "--CoVAPSy 2026--");
-		u8g_DrawStr(&u8g, 0, 36, text);
-		sprintf(text, "Vbat : %5u mV", (unsigned int) tensionBatterie);
-		u8g_DrawStr(&u8g, 0, 48, text);
-	} while (u8g_NextPage(&u8g));
-
+#ifdef DEBUG
+  HAL_DBGMCU_EnableDBGSleepMode();
+#endif
   HAL_UART_Receive_IT(&huart2, &caractere_recu, 1);
   HAL_TIM_Base_Start_IT(&htim6);
+  uint32_t debut = HAL_GetTick();
+  uint32_t derniere_config_imu = debut - IMU_CONFIG_PERIODE_MS;
+  uint32_t derniere_batterie = debut - BATTERIE_PERIODE_MS;
+  uint32_t derniere_telemetrie = debut - TELEMETRIE_PERIODE_MS;
+  uint32_t dernier_affichage = debut - ECRAN_PERIODE_MS;
+  int16_t yaw_raw = 0, gyro_raw = 0;
+  char lignes_ecran[5][32];
+  uint8_t page_ecran = 0;
+  uint8_t imu_pret = 0;
+
   while (1)
   {
 		traiter_commandes_uart();
-		HAL_Delay(10);
-		int16_t yaw_raw = bno055_lecture_16bits(EULER_HEADING_16bits);
-		HAL_Delay(10);
-		int16_t yaw_rate_raw = bno055_lecture_16bits(GYRO_Z_16bits);
+		uint32_t maintenant = HAL_GetTick();
 
-		//Demande Lecture ultrason
-		donnees_Tx_i2c[0] = 0x00;
-		donnees_Tx_i2c[1] = 0x51;
-//		while (HAL_I2C_GetState(&hi2c1) != HAL_I2C_STATE_READY)	;
-//		HAL_I2C_Master_Transmit(&hi2c1, (uint16_t) ADDRESS_SRF10 << 1, donnees_Tx_i2c, 2, 1000);
-
-		//demarrage de la conversion ADC pour la mesure de tension batterie
-		HAL_ADC_Start(&hadc2);
-
-		bp1 = HAL_GPIO_ReadPin(BP1_GPIO_Port, BP1_Pin);
-		bp2 = HAL_GPIO_ReadPin(BP2_GPIO_Port, BP2_Pin);
-		if ((bp1 == BP_ENFONCE) && (bp1_old == BP_RELACHE)) {
-			//cmd_vitesse_0_1(0.1);
-			//vitesse_consigne_mm_s = 1000;
-			//direction_consigne_deg=10;
-//		__HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, vitesse_consigne_mm_s);
-			//POUR CALIBRATION DIRECTION
-		  dc+=10;
-		  //__HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_4, dc);
-		}
-		if ((bp2 == BP_ENFONCE) && (bp2_old == BP_RELACHE)) {
-			//buzzer_gamme();
-			//cmd_vitesse_0_1(0);
-			//direction_consigne_deg=0;
-			//vitesse_consigne_mm_s = 0;
-			//POUR CALIBRATION DIRECTION
-		  dc-=10;
-//		  __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_4, dc);
+		if (periode_ecoulee(maintenant, &derniere_batterie, BATTERIE_PERIODE_MS) &&
+		    HAL_ADC_Start(&hadc2) == HAL_OK) {
+			if (HAL_ADC_PollForConversion(&hadc2, 1) == HAL_OK)
+				tensionBatterie = (uint32_t)(HAL_ADC_GetValue(&hadc2) * 2.53);
+			HAL_ADC_Stop(&hadc2);
 		}
 
-		vitesse_signee_mm_s = vitesse_mesuree_mm_s;
+		if (periode_ecoulee(maintenant, &derniere_telemetrie, TELEMETRIE_PERIODE_MS)) {
+			if (imu_pret)
+				lire_imu(&yaw_raw, &gyro_raw);
+			int32_t vitesse = vitesse_mesuree_mm_s;
+			if (esc_state < 0)
+				vitesse = -vitesse;
+			char trame[64];
+			int longueur = snprintf(trame, sizeof trame, "v%5uu%3ub%4uy%6dw%6d\r\n",
+			                        (unsigned int)(vitesse + 4000), 0U,
+			                        (unsigned int)tensionBatterie, yaw_raw, gyro_raw);
+			HAL_UART_Transmit(&huart2, (uint8_t *)trame, longueur, UART_TX_TIMEOUT_MS);
+		}
 
-        if (esc_state < 0) {
-            vitesse_signee_mm_s = -vitesse_mesuree_mm_s;
-        }
-        vitesse_a_envoyer = (uint32_t)(vitesse_signee_mm_s + 4000);
+		if (!imu_pret && maintenant - derniere_config_imu >= IMU_CONFIG_PERIODE_MS) {
+			imu_pret = configurer_imu();
+			derniere_config_imu = HAL_GetTick();
+		}
 
-		sprintf(text, "v%5uu%3ub%4uy%6dw%6d\r\n",
-		        (unsigned int)vitesse_a_envoyer,
-		        (unsigned int)distance_US,
-		        (unsigned int)tensionBatterie,
-				yaw_raw,
-				yaw_rate_raw);
-
-		HAL_UART_Transmit(&huart2, (uint8_t*)text, strlen(text), 10);
-		HAL_Delay(100);
-		if (AFFICHAGE == 1){
+		if (AFFICHAGE && !page_ecran &&
+		    periode_ecoulee(maintenant, &dernier_affichage, ECRAN_PERIODE_MS)) {
+			snprintf(lignes_ecran[0], sizeof lignes_ecran[0], "%s", profil.nom);
+			snprintf(lignes_ecran[1], sizeof lignes_ecran[1], "vit : %5d mm/s", (int)vitesse_mesuree_mm_s);
+			snprintf(lignes_ecran[2], sizeof lignes_ecran[2], "Vbat : %5u mV", (unsigned int)tensionBatterie);
+			snprintf(lignes_ecran[3], sizeof lignes_ecran[3], "yaw_raw : %4d", yaw_raw);
+			snprintf(lignes_ecran[4], sizeof lignes_ecran[4], "yaw_rate_raw : %5d", gyro_raw);
+			ecran_erreur = 0;
 			u8g_FirstPage(&u8g);
-			do {
-				u8g_SetFont(&u8g, u8g_font_profont12);
-				u8g_DrawStr(&u8g, 0, 12, profil.nom);
-				sprintf(text, "vit : %5d mm/s", (int) vitesse_mesuree_mm_s);
-				u8g_DrawStr(&u8g, 0, 24, text);
-				sprintf(text, "Vbat : %5u mV", (unsigned int) tensionBatterie);
-				u8g_DrawStr(&u8g, 0, 36, text);
-				sprintf(text, "yaw_raw : %4d", yaw_raw);
-				u8g_DrawStr(&u8g, 0, 48, text);
-				sprintf(text, "yaw_rate_raw : %5d", yaw_rate_raw);
-				u8g_DrawStr(&u8g, 0, 60, text);
-			} while (u8g_NextPage(&u8g));
+			page_ecran = 1;
 		}
-		else HAL_Delay(100);
+		// Une page par tour pour traiter l’UART entre deux transferts I²C.
+		if (page_ecran) {
+			u8g_SetFont(&u8g, u8g_font_profont12);
+			for (uint8_t ligne = 0; ligne < 5; ++ligne)
+				u8g_DrawStr(&u8g, 0, 12 * (ligne + 1), lignes_ecran[ligne]);
+			page_ecran = u8g_NextPage(&u8g) && !ecran_erreur;
+		}
 
-//		//attente de la fin de la conversion ADC, si jamais ce n'est pas encore fini
-		while (HAL_ADC_PollForConversion(&hadc2, 100) != HAL_OK);
-		tensionBatterie = (uint32_t) (HAL_ADC_GetValue(&hadc2) * 2.53);
-//
-//		donnees_Tx_i2c[0] = 0x02;
-//		while (HAL_I2C_GetState(&hi2c1) != HAL_I2C_STATE_READY);
-//		HAL_I2C_Master_Transmit(&hi2c1, (uint16_t) ADDRESS_SRF10 << 1,donnees_Tx_i2c, 1, 1000);
-//		while (HAL_I2C_GetState(&hi2c1) != HAL_I2C_STATE_READY);
-//		HAL_I2C_Master_Receive(&hi2c1, (uint16_t) ADDRESS_SRF10 << 1,donnees_Rx_i2c, 2, 1);
-//		distance_US = (uint16_t) (donnees_Rx_i2c[0] << 8) + donnees_Rx_i2c[1];
-
-
-		bp1_old = bp1;
-		bp2_old = bp2;
-
+		__WFI();
 
     /* USER CODE END WHILE */
 
@@ -495,6 +557,7 @@ void SystemClock_Config(void)
 
 
 
+// Assembler les octets jusqu’au CR. Après débordement, rejeter la ligne entière.
 void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
 {
 	if (huart != &huart2 || huart->ErrorCode != HAL_UART_ERROR_NONE)
@@ -573,6 +636,7 @@ static uint8_t nom_profil_valide(const char *nom)
 	return 1;
 }
 
+// Vérifier le format puis appliquer le profil entier avant d’envoyer sa confirmation.
 static void traiter_profil(TrameCommande *trame)
 {
 	char *champ = (char *)trame->octets + 2;
@@ -617,7 +681,7 @@ static void traiter_profil(TrameCommande *trame)
 
 	char reponse[32];
 	int longueur = snprintf(reponse, sizeof reponse, "p,%ld,%s\r\n", (long)id, resultat);
-	HAL_UART_Transmit(&huart2, (uint8_t *)reponse, longueur, 10);
+	HAL_UART_Transmit(&huart2, (uint8_t *)reponse, longueur, UART_TX_TIMEOUT_MS);
 }
 
 static void traiter_commandes_uart(void)
@@ -649,6 +713,9 @@ static void traiter_commandes_uart(void)
 		direction_consigne_deg = direction - 90;
 		commande_reception_ms = trame.reception_ms;
 		commande_active = 1;
+#ifdef DEBUG
+		commande_a_mesurer = 1;
+#endif
 		__set_PRIMASK(primask);
 	}
 }
@@ -753,6 +820,7 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef* htim)
 //		commande_ancien = 0;
 		voiture_semble_arretee = 1;
 	}
+	// Le watchdog part du CR reçu et ne dépend pas de la cadence de la télémétrie.
 	if (commande_active && HAL_GetTick() - commande_reception_ms >= profil.watchdog_ms)
 		commande_active = 0;
 	int32_t direction_deg = commande_active ? direction_consigne_deg : 0;
@@ -854,6 +922,19 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef* htim)
 		}
 		__HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_4, dc);
 	}
+#ifdef DEBUG
+	if (commande_a_mesurer) {
+		commande_a_mesurer = 0;
+		if (commande_active) {
+			uint32_t delai = HAL_GetTick() - commande_reception_ms;
+			if (delai_commandes_ms[0] == 0 || delai < delai_commandes_ms[1])
+				delai_commandes_ms[1] = delai;
+			if (delai > delai_commandes_ms[2])
+				delai_commandes_ms[2] = delai;
+			++delai_commandes_ms[0];
+		}
+	}
+#endif
 	HAL_GPIO_WritePin(LED2_GPIO_Port, LED2_Pin,0);
 
 }

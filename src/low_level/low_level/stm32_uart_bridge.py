@@ -65,6 +65,7 @@ class NoeudCommande(Node):
         # /stm32_read
         self.publisher_debug = self.create_publisher(Float64MultiArray, 'stm32_read', 10)
 
+        # Le choix du fichier se fait au démarrage. Les champs du profil restent réglables.
         nom_profil = self.declare_parameter(
             'profil', 'Sorbonne1', ParameterDescriptor(read_only=True)
         ).value
@@ -87,6 +88,7 @@ class NoeudCommande(Node):
         self.get_logger().info('noeud cree')
 
     def _cmd_ackermann_callback(self, message):
+        """Encoder une commande par message ROS. Le STM32 applique la calibration de direction."""
         direction = 90 + math.degrees(message.steering_angle)
         vitesse = 4000 + message.speed * 1000
         if not (0 <= vitesse <= 99999 and 0 <= direction <= 999):
@@ -112,6 +114,7 @@ class NoeudCommande(Node):
         return None
 
     def _envoyer_profil(self, profil):
+        """Valider et envoyer les huit champs du profil dans une seule trame."""
         nom = profil['nom_affiche']
         kp, ti = profil['kp'], profil['ti']
         centre = profil['direction_centre_deg']
@@ -145,6 +148,7 @@ class NoeudCommande(Node):
             self.get_logger().info('Aucune réponse du STM32 au profil')
 
     def _modifier_profil(self, parametres):
+        """Attendre la confirmation STM32 avant de valider la modification côté ROS."""
         modifications = {p.name: p.value for p in parametres if p.name in PROFIL_DEFAUT}
         if not modifications:
             return SetParametersResult(successful=True)
@@ -169,6 +173,7 @@ class NoeudCommande(Node):
         return SetParametersResult(successful=False, reason="Profil STM32 non confirmé")
 
     def _decoder_reponse_profil(self, trame):
+        """Associer la réponse au profil en cours grâce à son identifiant UART."""
         match = re.fullmatch(rb'p,([0-9]{1,8}),(ok|invalide|mouvement|expire)', trame)
         if match and self._profil_en_attente is not None and int(match[1]) == self._profil_id:
             self._profil_resultat = match[2]
@@ -176,6 +181,7 @@ class NoeudCommande(Node):
             self.get_logger().info(REPONSES_PROFIL[self._profil_resultat])
 
     def _lire_port_serie_callback(self):
+        """Envoyer le profil initial dès que la télémétrie confirme que le STM32 répond."""
         self._lire_port_serie()
         self._verifier_reponse_profil()
         if self._profil_demarrage is not None:
@@ -187,6 +193,7 @@ class NoeudCommande(Node):
                 self.get_logger().info('Aucune télémétrie du STM32 pour envoyer le profil de démarrage')
 
     def _lire_port_serie(self):
+        """Conserver les fragments et distribuer les lignes CRLF une fois complètes."""
         try:
             donnees = port_serie.read(min(port_serie.in_waiting, LECTURE_MAX_OCTETS))
         except (s.SerialException, OSError) as exc:
