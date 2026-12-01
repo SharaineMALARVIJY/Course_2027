@@ -263,6 +263,6 @@ L’état interne `sonar_etat`, lisible via SWD avec les symboles de l’ELF,
 distingue `SONAR_HORS_PORTEE` de `SONAR_PANNE_I2C`. Les deux états ont
 la même représentation dans `/stm32`.
 
-Après une mise à jour de la configuration du sonar, flasher le firmware
+Pour déployer la prise en charge du SRF10, flasher le firmware
 correspondant et reconstruire le bridge installé avec
 `colcon build --symlink-install --packages-select low_level`.
