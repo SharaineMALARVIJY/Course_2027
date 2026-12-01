@@ -143,22 +143,44 @@ ros2 topic hz /stm32
 
 - UART sur `/dev/ttyACM0` à 115200 bauds, 8N1. La lecture conserve les
   fragments jusqu’à la fin de ligne et l’écriture est bornée à 50 ms.
+  Le STM32 émet la télémétrie par interruption pour pouvoir rafraîchir
+  l’écran pendant la transmission.
 - Le bridge souscrit à `cmd_ackermann` (`ackermann_msgs/msg/AckermannDrive`).
   Il transmet une commande par message reçu. La trame fixe `v04250d090\r`
   encode ici 0,25 m/s et 0° avant calibration STM32. Les cinq chiffres
   de vitesse représentent les mm/s avec un offset de 4000 et les trois
   chiffres de direction représentent les degrés avec un offset de 90.
   Les valeurs hors capacité de ces champs sont ignorées et signalées.
-- Le STM32 émet autour de 20 Hz. Le bridge publie `/stm32` avec le type
-  `low_level/msg/Stm32Telemetry` et le repère `base_link`.
-- La télémétrie UART utilise des entiers séparés par des virgules.
+- Le STM32 acquiert et émet à 40 Hz, soit une trame toutes les 25 ms. Le bridge publie `/stm32` avec le type
+  `low_level/msg/Stm32Telemetry` et le repère `base_link`. Un seul timer
+  lit l’UART et publie le dernier échantillon frais. Le paramètre entier
+  `publication_hz` vaut 40 Hz par défaut et accepte 20 à 40 Hz. À 40 Hz,
+  le timer peut attendre au plus 4 ms quand aucune trame complète n’est
+  prête. Un passage transitoire à `imu_valid=false` est transmis même si
+  la lecture contient déjà un échantillon valide plus récent.
 
-```text
-t,vitesse_mm_s,batterie_mv,qx,qy,qz,qw,yaw_mdeg,gyro_z_urad_s,ax_mm_s2,ay_mm_s2,imu_valide,distance_mm,distance_valide\r\n
+```sh
+ros2 param set /stm32_uart_bridge publication_hz 20
+ros2 param set /stm32_uart_bridge publication_hz 40
 ```
 
-Le quaternion UART est exprimé en millionièmes. Le bridge le convertit
-en quaternion sans unité et convertit les mesures dans les unités ci-dessous.
+Le réglage peut être modifié pendant que le bridge tourne. Le STM32
+continue à émettre à 40 Hz lorsque le bridge publie à 20 Hz. Si aucune
+nouvelle mesure n’est disponible, le bridge attend le prochain passage
+du timer.
+
+La télémétrie UART utilise des entiers séparés par des virgules.
+
+```text
+t,vitesse_mm_s,batterie_mv,qx_q14,qy_q14,qz_q14,qw_q14,gyro_z_brut,ax_brut,ay_brut,imu_valide,distance_mm,distance_valide\r\n
+```
+
+Le quaternion UART utilise le format signé Q14, avec un point égal à
+2⁻¹⁴. Le gyro Z conserve 16 points par degré/s et les accélérations
+100 points par m/s². Le bridge normalise le quaternion, en dérive le yaw
+et convertit les unités du message. Le STM32 calcule le yaw et convertit
+le gyro pour l’écran seulement, à la cadence de rafraîchissement de
+l’écran.
 Sur Sorbonne1, le firmware applique le montage mesuré du BNO055. L’axe X
 du châssis correspond à Y capteur et l’axe Y du châssis à −X capteur.
 La même rotation est appliquée au quaternion.

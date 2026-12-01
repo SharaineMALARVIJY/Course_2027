@@ -9,6 +9,7 @@ from rclpy.node import Node
 from rclpy.parameter import Parameter, parameter_dict_from_yaml_file
 from rclpy.signals import SignalHandlerOptions
 import serial as s
+import select
 import signal
 import time
 import math
@@ -18,11 +19,15 @@ from low_level.msg import Stm32Telemetry
 
 TELEMETRIE_MAX_OCTETS = 128
 CHAMPS_UART = (
-    'speed_mm_s', 'battery_mv', 'qx', 'qy', 'qz', 'qw', 'yaw_mdeg',
-    'yaw_rate_urad_s', 'accel_x_mm_s2', 'accel_y_mm_s2', 'imu_valid',
+    'speed_mm_s', 'battery_mv', 'qx', 'qy', 'qz', 'qw',
+    'gyro_brut', 'accel_x_brut', 'accel_y_brut', 'imu_valid',
     'range_mm', 'range_valid',
 )
 LECTURE_MAX_OCTETS = 512
+GYRO_RAD_S_PAR_POINT = math.pi / (180.0 * 16.0)
+PUBLICATION_HZ_MIN = 20
+PUBLICATION_HZ_MAX = 40
+ATTENTE_TRAME_S = 0.004
 PROFIL_ATTENTE_S = 1.0
 PROFIL_DEMARRAGE_S = 5.0
 PROFIL_DEFAUT = {
@@ -58,7 +63,8 @@ class NoeudCommande(Node):
         self._ligne_rx = bytearray()
         self._ligne_rx_trop_longue = False
         self.publisher_stm32 = self.create_publisher(Stm32Telemetry, 'stm32', 10)
-        self.timer_lecture = self.create_timer(0.02, self._lire_port_serie_callback)
+        self._derniere_mesure = None
+        self._mesure_imu_invalide = None
 
         # Le choix du fichier se fait au démarrage. Les champs du profil restent réglables.
         nom_profil = self.declare_parameter(
@@ -79,7 +85,12 @@ class NoeudCommande(Node):
         self._profil_resultat = None
         self._profil_demarrage = time.monotonic() + PROFIL_DEMARRAGE_S
         self._telemetrie_recue = False
+        hz = self.declare_parameter('publication_hz', PUBLICATION_HZ_MAX).value
+        if not self._frequence_valide(hz):
+            raise SystemExit("publication_hz doit être un entier de 20 à 40 Hz")
+        self.timer_lecture = self.create_timer(1.0 / hz, self._lire_port_serie_callback)
         self.add_on_set_parameters_callback(self._modifier_profil)
+        self.add_post_set_parameters_callback(self._modifier_timer_publication)
         self.get_logger().info('noeud cree')
 
     def _cmd_ackermann_callback(self, message):
@@ -142,8 +153,21 @@ class NoeudCommande(Node):
             self._profil_en_attente = None
             self.get_logger().info('Aucune réponse du STM32 au profil')
 
+    @staticmethod
+    def _frequence_valide(hz):
+        return type(hz) is int and PUBLICATION_HZ_MIN <= hz <= PUBLICATION_HZ_MAX
+
+    def _modifier_timer_publication(self, parametres):
+        for parametre in parametres:
+            if parametre.name == 'publication_hz':
+                self.timer_lecture.timer_period_ns = round(1_000_000_000 / parametre.value)
+                self.timer_lecture.reset()
+
     def _modifier_profil(self, parametres):
         """Attendre la confirmation STM32 avant de valider la modification côté ROS."""
+        for parametre in parametres:
+            if parametre.name == 'publication_hz' and not self._frequence_valide(parametre.value):
+                return SetParametersResult(successful=False, reason="publication_hz doit être un entier de 20 à 40 Hz")
         modifications = {p.name: p.value for p in parametres if p.name in PROFIL_DEFAUT}
         if not modifications:
             return SetParametersResult(successful=True)
@@ -176,8 +200,19 @@ class NoeudCommande(Node):
             self.get_logger().info(REPONSES_PROFIL[self._profil_resultat])
 
     def _lire_port_serie_callback(self):
-        """Envoyer le profil initial dès que la télémétrie confirme que le STM32 répond."""
+        """Lire l’UART, suivre l’envoi du profil et publier au plus un échantillon frais."""
         self._lire_port_serie()
+        # À cadence égale, laisser un court créneau à la trame qui arrive juste après le timer.
+        if self._derniere_mesure is None and self.get_parameter('publication_hz').value == PUBLICATION_HZ_MAX:
+            fin = time.monotonic() + ATTENTE_TRAME_S
+            try:
+                while self._derniere_mesure is None:
+                    restant = fin - time.monotonic()
+                    if restant <= 0 or not select.select([port_serie], [], [], restant)[0]:
+                        break
+                    self._lire_port_serie()
+            except OSError as exc:
+                self.get_logger().error(f"Erreur de lecture série : {exc}")
         self._verifier_reponse_profil()
         if self._profil_demarrage is not None:
             if self._telemetrie_recue:
@@ -186,6 +221,17 @@ class NoeudCommande(Node):
             elif time.monotonic() >= self._profil_demarrage:
                 self._profil_demarrage = None
                 self.get_logger().info('Aucune télémétrie du STM32 pour envoyer le profil de démarrage')
+
+        # Publier la coupure IMU avant la reprise. La mesure valide attend alors le prochain passage.
+        if self._mesure_imu_invalide is not None:
+            echantillon = self._mesure_imu_invalide
+            self._mesure_imu_invalide = None
+        else:
+            echantillon = self._derniere_mesure
+        if echantillon is not None:
+            if echantillon is self._derniere_mesure:
+                self._derniere_mesure = None
+            self._publier_mesure(*echantillon)
 
     def _lire_port_serie(self):
         """Conserver les fragments et distribuer les lignes CRLF une fois complètes."""
@@ -211,7 +257,7 @@ class NoeudCommande(Node):
                 self._ligne_rx_trop_longue = True
 
     def _decoder_trame_stm32(self, trame):
-        """Convertir les entiers UART dans les unités du message ROS."""
+        """Mettre de côté la dernière trame complète avec son horodatage de réception."""
         champs = trame.split(b',')
         if champs[0] != b't' or len(champs) != len(CHAMPS_UART) + 1:
             return
@@ -225,19 +271,32 @@ class NoeudCommande(Node):
             return
         # Une trame complète valide le dialogue UART même si son bloc IMU est invalide.
         self._telemetrie_recue = True
+        if not any(mesures[axe] for axe in ('qx', 'qy', 'qz', 'qw')):
+            mesures['imu_valid'] = 0
+        echantillon = (self.get_clock().now().to_msg(), mesures)
+        self._derniere_mesure = echantillon
+        if not mesures['imu_valid']:
+            self._mesure_imu_invalide = echantillon
+
+    def _publier_mesure(self, stamp, mesures):
+        """Normaliser le quaternion Q14 et convertir les valeurs utiles dans les unités ROS."""
         msg = Stm32Telemetry()
-        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.header.stamp = stamp
         msg.header.frame_id = 'base_link'
         msg.speed_m_s = mesures['speed_mm_s'] / 1000.0
         msg.battery_mv = mesures['battery_mv']
-        msg.orientation.x = mesures['qx'] / 1_000_000.0
-        msg.orientation.y = mesures['qy'] / 1_000_000.0
-        msg.orientation.z = mesures['qz'] / 1_000_000.0
-        msg.orientation.w = mesures['qw'] / 1_000_000.0
-        msg.yaw_deg = mesures['yaw_mdeg'] / 1000.0
-        msg.yaw_rate_rad_s = mesures['yaw_rate_urad_s'] / 1_000_000.0
-        msg.accel_x_m_s2 = mesures['accel_x_mm_s2'] / 1000.0
-        msg.accel_y_m_s2 = mesures['accel_y_mm_s2'] / 1000.0
+        x, y, z, w = (mesures[axe] for axe in ('qx', 'qy', 'qz', 'qw'))
+        # La norme calculée dans l’échelle Q14 annule directement le facteur 2^14.
+        norme = math.hypot(x, y, z, w)
+        if norme:
+            x, y, z, w = x / norme, y / norme, z / norme, w / norme
+        else:
+            x, y, z, w = 0.0, 0.0, 0.0, 1.0
+        msg.orientation.x, msg.orientation.y, msg.orientation.z, msg.orientation.w = x, y, z, w
+        msg.yaw_deg = math.degrees(math.atan2(2.0 * (w*z + x*y), 1.0 - 2.0 * (y*y + z*z)))
+        msg.yaw_rate_rad_s = mesures['gyro_brut'] * GYRO_RAD_S_PAR_POINT
+        msg.accel_x_m_s2 = mesures['accel_x_brut'] / 100.0
+        msg.accel_y_m_s2 = mesures['accel_y_brut'] / 100.0
         msg.imu_valid = bool(mesures['imu_valid'])
         msg.range_m = mesures['range_mm'] / 1000.0
         msg.range_valid = bool(mesures['range_valid'])

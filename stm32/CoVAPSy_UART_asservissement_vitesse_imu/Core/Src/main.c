@@ -51,13 +51,14 @@
 #define COMMANDE_LONGUEUR 10
 #define COMMANDE_FILE_TAILLE 8
 #define AFFICHAGE 1
-#define TELEMETRIE_PERIODE_MS 50U
+#define TELEMETRIE_PERIODE_MS 25U // 40 Hz, independamment de la publication ROS.
 #define BATTERIE_PERIODE_MS 200U
 #define ECRAN_PERIODE_MS 250U
 #define IMU_CONFIG_PERIODE_MS 25U
 #define IMU_I2C_TIMEOUT_MS 5U
-#define IMU_QUATERNION_ECHELLE 16384.0f
-#define IMU_GYRO_URAD_S_PAR_POINT (3141592.654f / (180.0f * 16.0f))
+#define IMU_QUATERNION_ECHELLE (1 << 14)
+#define IMU_DEMI_RACINE_DEUX_Q14 11585
+#define IMU_GYRO_MRAD_S_PAR_POINT (3141.592654f / (180.0f * 16.0f))
 #define IMU_YAW_MDEG_PAR_RAD (180000.0f / 3.141592654f)
 #define ECRAN_I2C_TIMEOUT_MS 18U
 #define UART_TX_TIMEOUT_MS 10U
@@ -300,14 +301,24 @@ static uint8_t configurer_imu(void)
 }
 
 typedef struct {
-	int32_t qx, qy, qz, qw; // Quaternion normalisé, en millionièmes.
-	int32_t yaw_mdeg, gyro_urad_s;
-	int32_t accel_x_mm_s2, accel_y_mm_s2;
+	int32_t qx, qy, qz, qw; // Q14 : un point vaut 2^-14.
+	int16_t gyro_brut; // 16 points par degré/s.
+	int32_t accel_x_brut, accel_y_brut; // 100 points par m/s².
 } MesureImu;
 
 static int16_t mot_imu(const uint8_t *octets)
 {
 	return (int16_t)((uint16_t)octets[1] << 8 | octets[0]);
+}
+
+static int32_t rotation_q14(int32_t somme)
+{
+	// Produit en Q28, retour en Q14 avec arrondi symétrique.
+	// Le décalage se fait sur une magnitude positive, jamais sur un signé négatif.
+	int32_t produit = somme * IMU_DEMI_RACINE_DEUX_Q14;
+	uint32_t magnitude = produit < 0 ? -produit : produit;
+	int32_t arrondi = (magnitude + (IMU_QUATERNION_ECHELLE >> 1)) >> 14;
+	return produit < 0 ? -arrondi : arrondi;
 }
 
 static uint8_t lire_imu(MesureImu *mesure)
@@ -317,36 +328,31 @@ static uint8_t lire_imu(MesureImu *mesure)
 	if (!lire_registres_imu(GYRO_Z_16bits, donnees, sizeof donnees))
 		return 0;
 
-	// Repère mesuré sur Sorbonne1 : X châssis = Y capteur, Y châssis = -X capteur.
-	// Composer l’orientation du capteur avec une rotation châssis → capteur de +90° autour de Z.
-	float capteur_w = mot_imu(donnees + 8) / IMU_QUATERNION_ECHELLE;
-	float capteur_x = mot_imu(donnees + 10) / IMU_QUATERNION_ECHELLE;
-	float capteur_y = mot_imu(donnees + 12) / IMU_QUATERNION_ECHELLE;
-	float capteur_z = mot_imu(donnees + 14) / IMU_QUATERNION_ECHELLE;
-	const float demi_racine_deux = 0.7071067812f;
-	float w = (capteur_w - capteur_z) * demi_racine_deux;
-	float x = (capteur_x + capteur_y) * demi_racine_deux;
-	float y = (capteur_y - capteur_x) * demi_racine_deux;
-	float z = (capteur_w + capteur_z) * demi_racine_deux;
-	float norme = sqrtf(w*w + x*x + y*y + z*z);
-	if (norme == 0.0f)
+	int32_t w = mot_imu(donnees + 8);
+	int32_t x = mot_imu(donnees + 10);
+	int32_t y = mot_imu(donnees + 12);
+	int32_t z = mot_imu(donnees + 14);
+	if (!(w || x || y || z))
 		return 0;
-	w /= norme;
-	x /= norme;
-	y /= norme;
-	z /= norme;
 
-	mesure->qx = lroundf(x * 1000000.0f);
-	mesure->qy = lroundf(y * 1000000.0f);
-	mesure->qz = lroundf(z * 1000000.0f);
-	mesure->qw = lroundf(w * 1000000.0f);
-	mesure->yaw_mdeg = lroundf(atan2f(2.0f * (w*z + x*y), 1.0f - 2.0f * (y*y + z*z))
-	                            * IMU_YAW_MDEG_PAR_RAD);
-	mesure->gyro_urad_s = lroundf(mot_imu(donnees) * IMU_GYRO_URAD_S_PAR_POINT);
-	// UNIT_SEL = 0 : 100 points par m/s², donc 10 mm/s² par point.
-	mesure->accel_x_mm_s2 = (int32_t)mot_imu(donnees + 18) * 10;
-	mesure->accel_y_mm_s2 = -(int32_t)mot_imu(donnees + 16) * 10;
+	// Sorbonne1 : X châssis = Y capteur, Y châssis = -X capteur.
+	// Orientation du châssis dans le monde, par composition à droite avec +90° autour de Z.
+	mesure->qw = rotation_q14(w - z);
+	mesure->qx = rotation_q14(x + y);
+	mesure->qy = rotation_q14(y - x);
+	mesure->qz = rotation_q14(w + z);
+	mesure->gyro_brut = mot_imu(donnees);
+	mesure->accel_x_brut = mot_imu(donnees + 18);
+	mesure->accel_y_brut = -(int32_t)mot_imu(donnees + 16);
 	return 1;
+}
+
+static int32_t yaw_ecran_mdeg(const MesureImu *imu)
+{
+	// Les deux arguments ont le même facteur d’échelle ; la norme s’annule.
+	float w = imu->qw, x = imu->qx, y = imu->qy, z = imu->qz;
+	return lroundf(atan2f(2.0f * (w*z + x*y), w*w + x*x - y*y - z*z)
+	               * IMU_YAW_MDEG_PAR_RAD);
 }
 
 static void formater_milli(char *texte, size_t taille, const char *label,
@@ -496,7 +502,7 @@ int main(void)
   uint32_t derniere_batterie = debut - BATTERIE_PERIODE_MS;
   uint32_t derniere_telemetrie = debut - TELEMETRIE_PERIODE_MS;
   uint32_t dernier_affichage = debut - ECRAN_PERIODE_MS;
-  MesureImu imu = {.qw = 1000000};
+  MesureImu imu = {.qw = IMU_QUATERNION_ECHELLE};
   uint8_t imu_valide = 0, imu_ecran_valide = 0;
   int32_t vitesse_signee = 0;
   char lignes_ecran[5][32];
@@ -515,22 +521,27 @@ int main(void)
 			HAL_ADC_Stop(&hadc2);
 		}
 
-		if (periode_ecoulee(maintenant, &derniere_telemetrie, TELEMETRIE_PERIODE_MS)) {
+		uint8_t envoyer_telemetrie = periode_ecoulee(maintenant, &derniere_telemetrie, TELEMETRIE_PERIODE_MS);
+		if (envoyer_telemetrie) {
 			// Conserver la dernière mesure si cette lecture échoue et signaler son invalidité.
 			imu_valide = imu_pret && lire_imu(&imu);
 			vitesse_signee = vitesse_mesuree_mm_s;
 			if (esc_state < 0)
 				vitesse_signee = -vitesse_signee;
 			// Sonar inactif jusqu’au point 5. Les deux derniers champs restent à zéro.
-			char trame[128];
+			// L’IRQ possède ce tampon jusqu’à la fin du TX. Une nouvelle trame
+			// ne peut l’écraser qu’après la fin ou l’abandon du transfert précédent.
+			static char trame[128];
+			if (huart2.gState != HAL_UART_STATE_READY)
+				HAL_UART_AbortTransmit(&huart2); // La trame précédente avait un créneau entier.
 			int longueur = snprintf(trame, sizeof trame,
-			                        "t,%ld,%lu,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%u,0,0\r\n",
+			                        "t,%ld,%lu,%ld,%ld,%ld,%ld,%d,%ld,%ld,%u,0,0\r\n",
 			                        (long)vitesse_signee, (unsigned long)tensionBatterie,
 			                        (long)imu.qx, (long)imu.qy, (long)imu.qz, (long)imu.qw,
-			                        (long)imu.yaw_mdeg, (long)imu.gyro_urad_s,
-			                        (long)imu.accel_x_mm_s2, (long)imu.accel_y_mm_s2,
+			                        (int)imu.gyro_brut,
+			                        (long)imu.accel_x_brut, (long)imu.accel_y_brut,
 			                        (unsigned int)imu_valide);
-			HAL_UART_Transmit(&huart2, (uint8_t *)trame, longueur, UART_TX_TIMEOUT_MS);
+			HAL_UART_Transmit_IT(&huart2, (uint8_t *)trame, longueur);
 		}
 
 		if (!imu_pret && maintenant - derniere_config_imu >= IMU_CONFIG_PERIODE_MS) {
@@ -543,15 +554,15 @@ int main(void)
 			snprintf(lignes_ecran[0], sizeof lignes_ecran[0], "%s", profil.nom);
 			formater_milli(lignes_ecran[1], sizeof lignes_ecran[1], "Vit : ", vitesse_signee, "m/s");
 			snprintf(lignes_ecran[2], sizeof lignes_ecran[2], "Vbat : %5u mV", (unsigned int)tensionBatterie);
-			formater_milli(lignes_ecran[3], sizeof lignes_ecran[3], "Yaw : ", imu.yaw_mdeg, "deg");
-			formater_milli(lignes_ecran[4], sizeof lignes_ecran[4], "Gz : ", imu.gyro_urad_s / 1000, "rad/s");
+			formater_milli(lignes_ecran[3], sizeof lignes_ecran[3], "Yaw : ", yaw_ecran_mdeg(&imu), "deg");
+			formater_milli(lignes_ecran[4], sizeof lignes_ecran[4], "Gz : ", lroundf(imu.gyro_brut * IMU_GYRO_MRAD_S_PAR_POINT), "rad/s");
 			imu_ecran_valide = imu_valide;
 			ecran_erreur = 0;
 			u8g_FirstPage(&u8g);
 			page_ecran = 1;
 		}
-		// Une page par tour pour traiter l’UART entre deux transferts I²C.
-		if (page_ecran) {
+		// Une page après chaque trame pour laisser le prochain créneau à la télémétrie.
+		if (page_ecran && envoyer_telemetrie) {
 			u8g_SetFont(&u8g, u8g_font_profont12);
 			for (uint8_t ligne = 0; ligne < 5; ++ligne)
 				u8g_DrawStr(&u8g, 0, 12 * (ligne + 1), lignes_ecran[ligne]);
@@ -747,6 +758,15 @@ static void traiter_profil(TrameCommande *trame)
 
 	char reponse[32];
 	int longueur = snprintf(reponse, sizeof reponse, "p,%ld,%s\r\n", (long)id, resultat);
+	// Les réponses de profil partagent USART2 avec la télémétrie.
+	uint32_t attente = HAL_GetTick();
+	while (huart2.gState != HAL_UART_STATE_READY) {
+		if (HAL_GetTick() - attente >= UART_TX_TIMEOUT_MS) {
+			HAL_UART_AbortTransmit(&huart2);
+			break;
+		}
+		__WFI();
+	}
 	HAL_UART_Transmit(&huart2, (uint8_t *)reponse, longueur, UART_TX_TIMEOUT_MS);
 }
 
