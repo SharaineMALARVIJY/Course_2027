@@ -233,7 +233,14 @@ de réception du STM32.
 | `direction_gauche_deg` | +30° | Entier avec `centre < gauche ≤ +30°` |
 | `direction_droite_deg` | −30° | Entier avec `−30° ≤ droite < centre` |
 | `watchdog_ms` | 2000 ms | Entier de 100 à 10 000 ms inclus |
-| `sonar_actif` | `false` | Booléen `true` ou `false` |
+| `sonar_actif` | `true` | Booléen `true` ou `false` |
+
+Pour le servo Herkulex, `direction_centre_deg` fixe la position de
+référence entre les butées et la position de retour en l’absence de
+commande active. `direction_offset_deg` corrige l’angle demandé pendant
+qu’une commande est active. Sur Sorbonne1, une consigne active de 0°
+devient −3° avant conversion vers la position du servo. Après expiration
+de la commande, le servo revient au centre configuré à 0°.
 
 À l’arrêt, on peut modifier un champ à la demande :
 
@@ -266,3 +273,24 @@ la même représentation dans `/stm32`.
 Pour déployer la prise en charge du SRF10, flasher le firmware
 correspondant et reconstruire le bridge installé avec
 `colcon build --symlink-install --packages-select low_level`.
+
+
+## Écran embarqué
+
+L’écran démarre sur la page principale. BP1 (Haut) remonte d’une page
+et BP2 (Bas) descend d’une page. La navigation boucle dans les deux sens.
+Un appui détecté sur les deux boutons simultanément garde la page
+courante. Les boutons servent uniquement à la navigation.
+
+| Page | Contenu |
+| --- | --- |
+| Principale | Nom du profil, vitesse, tension de batterie, cap Yaw et vitesse de rotation Gz |
+| Sonar | Distance en mètres, `disabled` lorsque le sonar est désactivé, `no_echo` en l’absence d’écho, `I2C error` en cas de panne I²C |
+| Asservissement | Kp, Ti et délai du watchdog du profil chargé |
+| Direction | Centre, offset et butées du profil chargé |
+
+Un `x` en bord droit signale une mesure invalide. Sur la page principale,
+il apparaît sur les lignes IMU Yaw et Gz. Sur la page Sonar, il accompagne
+`no_echo` et les erreurs I²C. Un sonar désactivé affiche `disabled` seul.
+Le firmware prépare uniquement le contenu de la page active et
+répartit les transferts de l’écran sur plusieurs créneaux de télémétrie.

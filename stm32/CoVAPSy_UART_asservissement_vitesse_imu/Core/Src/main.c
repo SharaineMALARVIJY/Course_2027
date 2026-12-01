@@ -437,6 +437,68 @@ static void formater_milli(char *texte, size_t taille, const char *label,
 	         (unsigned int)(absolu / 1000), (unsigned int)(absolu % 1000), unite);
 }
 
+typedef enum {
+	ECRAN_PRINCIPAL,
+	ECRAN_SONAR,
+	ECRAN_ASSERVISSEMENT,
+	ECRAN_DIRECTION,
+	ECRAN_NOMBRE_VUES
+} VueEcran;
+
+static uint8_t preparer_vue_ecran(VueEcran vue, char lignes[5][32],
+                                  int32_t vitesse, const MesureImu *imu, uint8_t imu_valide)
+{
+	// Le texte et les marques restent fixes pendant les transferts de la vue.
+	memset(lignes, 0, 5 * sizeof lignes[0]);
+	switch (vue) {
+	case ECRAN_PRINCIPAL:
+		snprintf(lignes[0], sizeof lignes[0], "%s", profil.nom);
+		formater_milli(lignes[1], sizeof lignes[1], "Vit : ", vitesse, "m/s");
+		snprintf(lignes[2], sizeof lignes[2], "Vbat : %5u mV", (unsigned int)tensionBatterie);
+		formater_milli(lignes[3], sizeof lignes[3], "Yaw : ", yaw_ecran_mdeg(imu), "deg");
+		formater_milli(lignes[4], sizeof lignes[4], "Gz : ",
+		               lroundf(imu->gyro_brut * IMU_GYRO_MRAD_S_PAR_POINT), "rad/s");
+		return imu_valide ? 0 : (1U << 3) | (1U << 4);
+	case ECRAN_SONAR:
+		snprintf(lignes[0], sizeof lignes[0], "Sonar SRF10");
+		if (!profil.sonar_actif) {
+			snprintf(lignes[1], sizeof lignes[1], "Dist : disabled");
+			return 0;
+		}
+		switch (sonar_etat) {
+		case SONAR_VALIDE:
+			formater_milli(lignes[1], sizeof lignes[1], "Dist : ", sonar_distance_mm, "m");
+			return 0;
+		case SONAR_HORS_PORTEE:
+			snprintf(lignes[1], sizeof lignes[1], "Dist : no_echo");
+			break;
+		case SONAR_PANNE_I2C:
+			snprintf(lignes[1], sizeof lignes[1], "Dist : I2C error");
+			break;
+		case SONAR_INCONNU:
+			snprintf(lignes[1], sizeof lignes[1], "Dist : --");
+			break;
+		}
+		return 1U << 1;
+	case ECRAN_ASSERVISSEMENT:
+		snprintf(lignes[0], sizeof lignes[0], "Asservissement");
+		formater_milli(lignes[1], sizeof lignes[1], "Kp : ", lroundf(profil.kp * 1000.0f), "");
+		formater_milli(lignes[2], sizeof lignes[2], "Ti : ", lroundf(profil.ti * 1000.0f), "s");
+		snprintf(lignes[3], sizeof lignes[3], "Watchdog : %lu ms", (unsigned long)profil.watchdog_ms);
+		break;
+	case ECRAN_DIRECTION:
+		snprintf(lignes[0], sizeof lignes[0], "Direction");
+		snprintf(lignes[1], sizeof lignes[1], "Centre : %ld deg", (long)profil.centre);
+		snprintf(lignes[2], sizeof lignes[2], "Offset : %ld deg", (long)profil.offset);
+		snprintf(lignes[3], sizeof lignes[3], "Gauche : %ld deg", (long)profil.gauche);
+		snprintf(lignes[4], sizeof lignes[4], "Droite : %ld deg", (long)profil.droite);
+		break;
+	case ECRAN_NOMBRE_VUES:
+		break;
+	}
+	return 0;
+}
+
 // Interrompre le rafraîchissement courant au premier échec I²C.
 static uint8_t ecran_erreur;
 
@@ -577,10 +639,15 @@ int main(void)
   uint32_t derniere_telemetrie = debut - TELEMETRIE_PERIODE_MS;
   uint32_t dernier_affichage = debut - ECRAN_PERIODE_MS;
   MesureImu imu = {.qw = IMU_QUATERNION_ECHELLE};
-  uint8_t imu_valide = 0, imu_ecran_valide = 0;
+  uint8_t imu_valide = 0;
   int32_t vitesse_signee = 0;
   char lignes_ecran[5][32];
   uint8_t page_ecran = 0;
+  uint8_t lignes_invalides = 0;
+  uint8_t vue_a_rafraichir = 1;
+  VueEcran vue_ecran = ECRAN_PRINCIPAL;
+  GPIO_PinState haut_precedent = HAL_GPIO_ReadPin(BP1_GPIO_Port, BP1_Pin);
+  GPIO_PinState bas_precedent = HAL_GPIO_ReadPin(BP2_GPIO_Port, BP2_Pin);
   uint8_t imu_pret = 0;
 
   while (1)
@@ -623,30 +690,48 @@ int main(void)
 			derniere_config_imu = HAL_GetTick();
 		}
 
-		if (AFFICHAGE && !page_ecran &&
-		    periode_ecoulee(maintenant, &dernier_affichage, ECRAN_PERIODE_MS)) {
-			snprintf(lignes_ecran[0], sizeof lignes_ecran[0], "%s", profil.nom);
-			formater_milli(lignes_ecran[1], sizeof lignes_ecran[1], "Vit : ", vitesse_signee, "m/s");
-			snprintf(lignes_ecran[2], sizeof lignes_ecran[2], "Vbat : %5u mV", (unsigned int)tensionBatterie);
-			formater_milli(lignes_ecran[3], sizeof lignes_ecran[3], "Yaw : ", yaw_ecran_mdeg(&imu), "deg");
-			formater_milli(lignes_ecran[4], sizeof lignes_ecran[4], "Gz : ", lroundf(imu.gyro_brut * IMU_GYRO_MRAD_S_PAR_POINT), "rad/s");
-			imu_ecran_valide = imu_valide;
-			ecran_erreur = 0;
-			u8g_FirstPage(&u8g);
-			page_ecran = 1;
-		}
-		// Une page après chaque trame pour laisser le prochain créneau à la télémétrie.
-		if (page_ecran && envoyer_telemetrie) {
-			u8g_SetFont(&u8g, u8g_font_profont12);
-			for (uint8_t ligne = 0; ligne < 5; ++ligne)
-				u8g_DrawStr(&u8g, 0, 12 * (ligne + 1), lignes_ecran[ligne]);
-			// Toutes les pages utilisent le même état IMU, mémorisé au début du rafraîchissement.
-			if (!imu_ecran_valide) {
-				uint8_t bord_droit = u8g_GetWidth(&u8g) - u8g_GetStrWidth(&u8g, "x");
-				u8g_DrawStr(&u8g, bord_droit, 48, "x");
-				u8g_DrawStr(&u8g, bord_droit, 60, "x");
+		if (AFFICHAGE) {
+			// BP1 (Haut) et BP2 (Bas) sont actifs à l’état bas.
+			GPIO_PinState haut = HAL_GPIO_ReadPin(BP1_GPIO_Port, BP1_Pin);
+			GPIO_PinState bas = HAL_GPIO_ReadPin(BP2_GPIO_Port, BP2_Pin);
+			uint8_t appui_haut = haut == GPIO_PIN_RESET && haut_precedent == GPIO_PIN_SET;
+			uint8_t appui_bas = bas == GPIO_PIN_RESET && bas_precedent == GPIO_PIN_SET;
+			haut_precedent = haut;
+			bas_precedent = bas;
+			// Deux appuis simultanés laissent la vue courante en place.
+			if (appui_haut != appui_bas) {
+				vue_ecran = (vue_ecran + ECRAN_NOMBRE_VUES + appui_bas - appui_haut)
+				             % ECRAN_NOMBRE_VUES;
+				vue_a_rafraichir = 1;
+				page_ecran = 0; // Repartir de la première bande de la nouvelle vue.
 			}
-			page_ecran = u8g_NextPage(&u8g) && !ecran_erreur;
+
+			// Une bande après chaque trame pour laisser le prochain créneau à la télémétrie.
+			if (envoyer_telemetrie) {
+				if (!page_ecran && (vue_a_rafraichir ||
+				    maintenant - dernier_affichage >= ECRAN_PERIODE_MS)) {
+					lignes_invalides = preparer_vue_ecran(vue_ecran, lignes_ecran,
+					                                      vitesse_signee, &imu, imu_valide);
+					dernier_affichage = maintenant;
+					vue_a_rafraichir = 0;
+					ecran_erreur = 0;
+					u8g_FirstPage(&u8g);
+					page_ecran = 1;
+				}
+				if (page_ecran) {
+					u8g_SetFont(&u8g, u8g_font_profont12);
+					for (uint8_t ligne = 0; ligne < 5; ++ligne) {
+						uint8_t y = 12 * (ligne + 1);
+						if (lignes_ecran[ligne][0])
+							u8g_DrawStr(&u8g, 0, y, lignes_ecran[ligne]);
+						if (lignes_invalides & (1U << ligne)) {
+							uint8_t x = u8g_GetWidth(&u8g) - u8g_GetStrWidth(&u8g, "x");
+							u8g_DrawStr(&u8g, x, y, "x");
+						}
+					}
+					page_ecran = u8g_NextPage(&u8g) && !ecran_erreur;
+				}
+			}
 		}
 
 		actualiser_sonar();
@@ -1076,6 +1161,7 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef* htim)
 			AX12_SetGoal(direction_deg);
 	}
 	if (DIR_TYPE == 'H') {
+		// L’offset corrige les consignes actives. Au repos, le servo revient au centre.
 		if (commande_active)
 			direction_deg += profil.offset;
 		if (direction_deg < -ANGLE_MAX) direction_deg = -ANGLE_MAX;

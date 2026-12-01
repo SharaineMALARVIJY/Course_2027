@@ -8,4 +8,4 @@ stm32_uart_bridge:
     direction_gauche_deg: 30
     direction_droite_deg: -30
     watchdog_ms: 2000
-    sonar_actif: false
+    sonar_actif: true
