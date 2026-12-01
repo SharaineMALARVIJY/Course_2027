@@ -46,7 +46,12 @@
 #define BP_RELACHE 1
 #define DISTANCE_1_TOUR_AXE_TRANSMISSION_MM 79
 #define ADDRESS_SRF10 0x70
-#define CHIEN_DE_GARDE 1
+#define PROFIL_VALIDITE_MS 700U
+#define PROFIL_NOM_MAX 16
+#define UART_TRAME_MAX 80
+#define COMMANDE_VITESSE_OFFSET 4000
+#define COMMANDE_LONGUEUR 10
+#define COMMANDE_FILE_TAILLE 8
 #define AFFICHAGE 1
 
 //voitureraphael
@@ -158,29 +163,59 @@
 /* USER CODE BEGIN PV */
 	uint8_t donnees_Tx_i2c[8];
 	uint8_t donnees_Rx_i2c[8];
-char caractere_recu;
+typedef struct {
+	char nom[PROFIL_NOM_MAX + 1];
+	float kp;
+	float ti;
+	int32_t centre;
+	int32_t offset;
+	int32_t gauche;
+	int32_t droite;
+	uint32_t watchdog_ms;
+} Profil;
+
+static Profil profil = {
+	.nom = "--CoVAPSy 2026--",
+	.kp = 0.050f,
+	.ti = 0.4f,
+	.centre = 0,
+	.offset = -3,
+	.gauche = DIR_GAUCHE - DIR_MILIEU,
+	.droite = DIR_DROITE - DIR_MILIEU,
+	.watchdog_ms = 2000U,
+};
+static volatile uint8_t reinitialiser_pi;
+
+typedef struct {
+	uint8_t octets[UART_TRAME_MAX + 1];
+	uint8_t longueur;
+	uint32_t reception_ms;
+} TrameCommande;
+
+static uint8_t caractere_recu;
+static uint8_t reception[UART_TRAME_MAX];
+static uint8_t reception_longueur;
+static uint8_t reception_rejetee;
+static TrameCommande commandes[COMMANDE_FILE_TAILLE];
+static volatile uint8_t commande_ecriture;
+static volatile uint8_t commande_lecture;
+static volatile uint32_t commande_reception_ms;
+static volatile uint8_t commande_active;
 float vitesse_mesuree_m_s = 0;
 float vitesse_consigne_m_s = 0;
-int32_t vitesse_consigne_mm_s = 0;
+static volatile int32_t vitesse_consigne_mm_s;
 int32_t vitesse_mesuree_mm_s = 0;
-int32_t direction_consigne_deg = 0;
-float Kp = 0.050;
-float Ti = 0.4;
-float Tesur2Ti=0;
+static volatile int32_t direction_consigne_deg;
 float echelon_consigne_m_s = 2;
 float echelon_commande = 0.0;
 float commande;
 uint32_t echelon = 0;
 uint8_t drapeau;
-char message[16];
-int32_t direction_recu=0;
-int32_t vitesse_recu=0;
-uint32_t chien_de_garde=0,i;
+uint32_t i;
 int16_t roll, distance_US=0;
 uint8_t temp;
 static u8g_t u8g;
 uint32_t tensionBatterie;
-int32_t   direction_consigne_degHerkuleX;
 int8_t esc_state = 0;//état ESC: -2=Freine en Arrière, -1=Reverse, 0=Neutre, 1=Forward, 2=Freine en Avant
 int32_t vitesse_signee_mm_s = 0;
 /* USER CODE END PV */
@@ -189,6 +224,7 @@ int32_t vitesse_signee_mm_s = 0;
 void SystemClock_Config(void);
 /* USER CODE BEGIN PFP */
 void cmd_vitesse_0_1(float commande_0_1);
+static void traiter_commandes_uart(void);
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
@@ -207,7 +243,6 @@ int main(void)
 	uint8_t data_T_on[2],data_ACK[2];
 	uint32_t bp1,bp2,bp1_old=0,bp2_old=0;
 	echelon = 0.5;
-	Tesur2Ti = 20e-3/(2*Ti);
 	uint32_t vitesse_a_envoyer;
 	char text[150];
 	uint32_t dc=1500;
@@ -244,14 +279,13 @@ int main(void)
   /* USER CODE BEGIN 2 */
 	HAL_TIM_Base_Start_IT(&htim2);
 	HAL_TIM_IC_Start_IT(&htim2, TIM_CHANNEL_1);
+	cmd_vitesse_0_1(0);
 	HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_1);
 	__HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_4, DIR_MILIEU);
     HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_4);
 
-	HAL_UART_Receive_IT(&huart2, (uint8_t*) &caractere_recu, 1);
 	vitesse_consigne_m_s = 0.0;
 	direction_consigne_deg = 0;
-	cmd_vitesse_0_1(0);
 	buzzer_start();
 
 
@@ -259,7 +293,6 @@ int main(void)
 //	uint8_t bno_id = bno055_lecture_8bits(BNO055_CHIP_ID);
 
 
-	HAL_TIM_Base_Start_IT(&htim6);
 	///////////////////////////////////////////////////////////////////
 	tf051_init(&u8g);
 	echelon = 0;
@@ -316,8 +349,11 @@ int main(void)
 		u8g_DrawStr(&u8g, 0, 48, text);
 	} while (u8g_NextPage(&u8g));
 
+  HAL_UART_Receive_IT(&huart2, &caractere_recu, 1);
+  HAL_TIM_Base_Start_IT(&htim6);
   while (1)
   {
+		traiter_commandes_uart();
 		HAL_Delay(10);
 		int16_t yaw_raw = bno055_lecture_16bits(EULER_HEADING_16bits);
 		HAL_Delay(10);
@@ -348,7 +384,6 @@ int main(void)
 			//cmd_vitesse_0_1(0);
 			//direction_consigne_deg=0;
 			//vitesse_consigne_mm_s = 0;
-		  __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, 1500);
 			//POUR CALIBRATION DIRECTION
 		  dc-=10;
 //		  __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_4, dc);
@@ -374,8 +409,7 @@ int main(void)
 			u8g_FirstPage(&u8g);
 			do {
 				u8g_SetFont(&u8g, u8g_font_profont12);
-				sprintf(text, "--CoVAPSy 2026--");
-				u8g_DrawStr(&u8g, 0, 12, text);
+				u8g_DrawStr(&u8g, 0, 12, profil.nom);
 				sprintf(text, "vit : %5d mm/s", (int) vitesse_mesuree_mm_s);
 				u8g_DrawStr(&u8g, 0, 24, text);
 				sprintf(text, "Vbat : %5u mV", (unsigned int) tensionBatterie);
@@ -463,51 +497,163 @@ void SystemClock_Config(void)
 
 void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
 {
-	static uint8_t etat=1;
-	static int erreur=0;
-	static uint32_t cpt=0;
+	if (huart != &huart2 || huart->ErrorCode != HAL_UART_ERROR_NONE)
+		return; // Le callback d'erreur réarme la réception.
 
-	HAL_UART_Receive_IT(&huart2,(uint8_t*)&caractere_recu,1);
-	if(caractere_recu=='\r') {
-		strcat(message,&caractere_recu);
-		if (cpt!=3) erreur=1;//3 caractère pour la direction
-		if (erreur==1){
-			uint8_t Testbis[20]= "Erreur ";
-			strcat((char *)Testbis,message);
-			HAL_UART_Transmit(&huart2,Testbis,sizeof(Testbis),10);// Sending in normal mode
-//			uint8_t Test[] = "\r\nConsigne du type v(vitesse)d(direction)\r avec direction et vitesse sur 5 caractères\r\n"; //Data to send
-//			HAL_UART_Transmit(&huart2,Test,sizeof(Test),10);// Sending in normal mode
-			vitesse_recu=4000;
-			direction_recu=90;
+	if (caractere_recu == '\r') {
+		uint8_t suivant = (commande_ecriture + 1U) % COMMANDE_FILE_TAILLE;
+		if (!reception_rejetee && reception_longueur != 0 &&
+		    suivant != commande_lecture) {
+			memcpy(commandes[commande_ecriture].octets, reception, reception_longueur);
+			commandes[commande_ecriture].octets[reception_longueur] = 0;
+			commandes[commande_ecriture].longueur = reception_longueur;
+			commandes[commande_ecriture].reception_ms = HAL_GetTick();
+			commande_ecriture = suivant;
 		}
-		else chien_de_garde=0;
-		vitesse_consigne_mm_s=vitesse_recu-4000;
-		direction_consigne_deg=direction_recu-90;
-		vitesse_recu=0;
-		direction_recu=0;
-		message[0]='\0';
-		erreur=0;
-		cpt=0;
+		reception_longueur = 0;
+		reception_rejetee = 0;
+	} else if (reception_longueur < UART_TRAME_MAX) {
+		reception[reception_longueur++] = caractere_recu;
+	} else {
+		reception_rejetee = 1;
 	}
-	else if(caractere_recu=='v') {
-		etat=1;
-		strcat(message,&caractere_recu);
+
+	HAL_UART_Receive_IT(huart, &caractere_recu, 1);
+}
+
+void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
+{
+	if (huart == &huart2) {
+		reception_rejetee = 1;
+		HAL_UART_Receive_IT(huart, &caractere_recu, 1);
 	}
-	else if (caractere_recu=='d') {
-		etat=0;
-		strcat(message,&caractere_recu);
-		if (cpt!=5) erreur=1;//5 caractère pour la vitesse
-		cpt=0;
+}
+
+static int32_t lire_chiffres(const uint8_t *octets, uint8_t longueur)
+{
+	int32_t valeur = 0;
+	for (uint8_t indice = 0; indice < longueur; ++indice) {
+		if (octets[indice] < '0' || octets[indice] > '9')
+			return -1;
+		valeur = 10 * valeur + octets[indice] - '0';
 	}
-	else{
-		cpt++;
-		if (etat==0){
-			direction_recu=direction_recu*10+caractere_recu-'0';
+	return valeur;
+}
+
+// p,id,kp (millionièmes),ti (microsecondes),centre,offset,gauche,droite,watchdog (ms),nom
+static uint8_t lire_champ_profil(char **champ, int32_t *valeur)
+{
+	char *debut = *champ;
+	char *fin = strchr(debut, ',');
+	if (fin == NULL)
+		return 0;
+
+	uint8_t negatif = *debut == '-';
+	debut += negatif;
+	if (fin <= debut || fin - debut > 8)
+		return 0;
+	int32_t nombre = lire_chiffres((const uint8_t *)debut, fin - debut);
+	if (nombre < 0)
+		return 0;
+
+	*valeur = negatif ? -nombre : nombre;
+	*champ = fin + 1;
+	return 1;
+}
+
+static uint8_t nom_profil_valide(const char *nom)
+{
+	size_t longueur = strlen(nom);
+	if (longueur == 0 || longueur > PROFIL_NOM_MAX)
+		return 0;
+	for (; *nom != 0; ++nom) {
+		if (*nom < ' ' || *nom > '~' || *nom == ',')
+			return 0;
+	}
+	return 1;
+}
+
+static void traiter_profil(TrameCommande *trame)
+{
+	char *champ = (char *)trame->octets + 2;
+	int32_t id, kp, ti, centre, offset, gauche, droite, watchdog;
+	const char *resultat = "invalide";
+
+	if (!lire_champ_profil(&champ, &id) || id < 1 || id > 99999999)
+		return;
+
+	if (HAL_GetTick() - trame->reception_ms >= PROFIL_VALIDITE_MS) {
+		resultat = "expire";
+	} else if (memchr(trame->octets, 0, trame->longueur) == NULL &&
+	    lire_champ_profil(&champ, &kp) && lire_champ_profil(&champ, &ti) &&
+	    lire_champ_profil(&champ, &centre) && lire_champ_profil(&champ, &offset) &&
+	    lire_champ_profil(&champ, &gauche) && lire_champ_profil(&champ, &droite) &&
+	    lire_champ_profil(&champ, &watchdog) && nom_profil_valide(champ) &&
+	    kp >= 0 && kp <= 1000000 && ti >= 50000 && ti <= 10000000 &&
+	    droite >= DIR_DROITE - DIR_MILIEU && droite < centre &&
+	    centre < gauche && gauche <= DIR_GAUCHE - DIR_MILIEU &&
+	    offset >= -ANGLE_MAX && offset <= ANGLE_MAX &&
+	    watchdog >= 100 && watchdog <= 10000) {
+		Profil candidat = {
+			.kp = kp / 1000000.0f,
+			.ti = ti / 1000000.0f,
+			.centre = centre,
+			.offset = offset,
+			.gauche = gauche,
+			.droite = droite,
+			.watchdog_ms = watchdog,
+		};
+		strcpy(candidat.nom, champ);
+
+		uint32_t primask = __get_PRIMASK();
+		__disable_irq();
+		if (vitesse_mesuree_mm_s == 0 &&
+		    __HAL_TIM_GET_COMPARE(&htim1, TIM_CHANNEL_1) == VAR_0 &&
+		    (!commande_active || vitesse_consigne_mm_s == 0)) {
+			profil = candidat;
+			reinitialiser_pi = 1;
+			resultat = "ok";
+		} else {
+			resultat = "mouvement";
 		}
-		else{
-			vitesse_recu=vitesse_recu*10+caractere_recu-'0';
+		__set_PRIMASK(primask);
+	}
+
+	char reponse[32];
+	int longueur = snprintf(reponse, sizeof reponse, "p,%ld,%s\r\n", (long)id, resultat);
+	HAL_UART_Transmit(&huart2, (uint8_t *)reponse, longueur, 10);
+}
+
+static void traiter_commandes_uart(void)
+{
+	uint8_t fin = commande_ecriture;
+	while (commande_lecture != fin) {
+		// Copie avant de rendre la case au producteur dans l'interruption.
+		uint32_t primask = __get_PRIMASK();
+		__disable_irq();
+		TrameCommande trame = commandes[commande_lecture];
+		commande_lecture = (commande_lecture + 1U) % COMMANDE_FILE_TAILLE;
+		__set_PRIMASK(primask);
+
+		if (trame.longueur >= 2 && trame.octets[0] == 'p' && trame.octets[1] == ',') {
+			traiter_profil(&trame);
+			continue;
 		}
-		if(cpt<15) strcat(message,&caractere_recu);
+		if (trame.longueur != COMMANDE_LONGUEUR ||
+		    trame.octets[0] != 'v' || trame.octets[6] != 'd')
+			continue;
+		int32_t vitesse = lire_chiffres(&trame.octets[1], 5);
+		int32_t direction = lire_chiffres(&trame.octets[7], 3);
+		if (vitesse < 0 || direction < 0 ||
+		    HAL_GetTick() - trame.reception_ms >= profil.watchdog_ms)
+			continue;
+
+		__disable_irq();
+		vitesse_consigne_mm_s = vitesse - COMMANDE_VITESSE_OFFSET;
+		direction_consigne_deg = direction - 90;
+		commande_reception_ms = trame.reception_ms;
+		commande_active = 1;
+		__set_PRIMASK(primask);
 	}
 }
 
@@ -579,7 +725,8 @@ void HAL_TIM_IC_CaptureCallback(TIM_HandleTypeDef* htim)
 void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef* htim)
 {
 
-	if(CHIEN_DE_GARDE == 1) chien_de_garde++;
+	if (htim->Instance != TIM6)
+		return;
 
 	float mesure, consigne, erreur ;
 	static float commande_ancien, erreur_ancien;
@@ -610,14 +757,30 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef* htim)
 //		commande_ancien = 0;
 		voiture_semble_arretee = 1;
 	}
-	vitesse_consigne_m_s = ((int32_t)vitesse_consigne_mm_s)/1000.0;
+	if (commande_active && HAL_GetTick() - commande_reception_ms >= profil.watchdog_ms)
+		commande_active = 0;
+	int32_t direction_deg = commande_active ? direction_consigne_deg : 0;
+	vitesse_consigne_m_s = commande_active ? vitesse_consigne_mm_s / 1000.0f : 0.0f;
 	consigne = vitesse_consigne_m_s;
-	if (chien_de_garde>=100) consigne=0; //100 equivalent à 2 secondes
 
+	if (reinitialiser_pi) {
+		commande_ancien = 0;
+		erreur_ancien = 0;
+		reinitialiser_pi = 0;
+	}
+	float Tesur2Ti = 20e-3f / (2 * profil.ti);
 	erreur = consigne - mesure;
-	commande = commande_ancien + Kp*(1+Tesur2Ti)*erreur + Kp*(Tesur2Ti-1)*erreur_ancien;
+	commande = commande_ancien + profil.kp*(1+Tesur2Ti)*erreur + profil.kp*(Tesur2Ti-1)*erreur_ancien;
 
-	if ((consigne<0) && drapeau_recule < 10){
+	if (!commande_active) {
+		cmd_vitesse_0_1(0);
+		commande = 0;
+		erreur = 0;
+		drapeau_recule = 0;
+		drapeau_recule2 = 0;
+		esc_state = 0;
+	}
+	else if ((consigne<0) && drapeau_recule < 10){
 		cmd_vitesse_0_1(-10.0);
 		drapeau_recule++;
 		esc_state = 2; // [Freine en Forward] Premier coup de patin
@@ -661,27 +824,29 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef* htim)
 
 	////////////////////Direction////////////////////
 	if (DIR_TYPE == 'A') {
-			if (direction_consigne_deg < -18) direction_consigne_deg = -18;
-			if (direction_consigne_deg > 18) direction_consigne_deg = 18;
-			AX12_SetGoal(direction_consigne_deg);
+			if (direction_deg < -18) direction_deg = -18;
+			if (direction_deg > 18) direction_deg = 18;
+			AX12_SetGoal(direction_deg);
 	}
 	if (DIR_TYPE == 'H') {
-			if(direction_consigne_deg < -ANGLE_MAX) direction_consigne_deg = -ANGLE_MAX;
-			if (direction_consigne_deg > ANGLE_MAX) direction_consigne_deg = ANGLE_MAX;
+		if (commande_active)
+			direction_deg += profil.offset;
+		if (direction_deg < -ANGLE_MAX) direction_deg = -ANGLE_MAX;
+		if (direction_deg > ANGLE_MAX) direction_deg = ANGLE_MAX;
 
-			if (direction_consigne_deg <=0) direction_consigne_degHerkuleX = direction_consigne_deg * (DIR_MILIEU-DIR_DROITE)/ANGLE_MAX;
-			else  direction_consigne_degHerkuleX = direction_consigne_deg * (DIR_GAUCHE - DIR_MILIEU)/ANGLE_MAX;
-
-			controlPositionIJOGHerkuleX(MOT1, -(int) direction_consigne_degHerkuleX, 0);
+		int32_t amplitude = direction_deg <= 0 ?
+			profil.centre - profil.droite : profil.gauche - profil.centre;
+		int32_t direction_herkulex = profil.centre + direction_deg * amplitude / ANGLE_MAX;
+		controlPositionIJOGHerkuleX(MOT1, -(int) direction_herkulex, 0);
 	}
 	if (DIR_TYPE == 'P') {
-		if (direction_consigne_deg >= 0)		  // GAUCHE
+		if (direction_deg >= 0)		  // GAUCHE
 		{
-			dc = DIR_MILIEU	+ (float) direction_consigne_deg / ANGLE_MAX * (DIR_GAUCHE - DIR_MILIEU);
+			dc = DIR_MILIEU	+ (float) direction_deg / ANGLE_MAX * (DIR_GAUCHE - DIR_MILIEU);
 		}
-		if (direction_consigne_deg < 0)		  // DROITE
+		if (direction_deg < 0)		  // DROITE
 		{
-			dc = DIR_MILIEU	- (float) direction_consigne_deg / ANGLE_MAX * (DIR_DROITE - DIR_MILIEU);
+			dc = DIR_MILIEU	- (float) direction_deg / ANGLE_MAX * (DIR_DROITE - DIR_MILIEU);
 		}
 		if (DIR_GAUCHE < DIR_DROITE) {
 			dc = dc < DIR_GAUCHE ? DIR_GAUCHE : dc;

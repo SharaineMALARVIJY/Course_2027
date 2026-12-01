@@ -1,10 +1,12 @@
 from ackermann_msgs.msg import AckermannDrive
+from rcl_interfaces.msg import SetParametersResult
 import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.signals import SignalHandlerOptions
 import serial as s
 import signal
+import time
 import math
 import re # pour la lecture
 from std_msgs.msg import Float64MultiArray  # /stm32_read
@@ -16,6 +18,24 @@ GYRO_TO_RADS = (math.pi / 180.0) / 16.0  # mode DPS : Résolution de 16 LSB/dps 
 
 TELEMETRIE_MAX_OCTETS = 64
 LECTURE_MAX_OCTETS = 512
+PROFIL_ATTENTE_S = 1.0
+PROFIL_DEMARRAGE_S = 5.0
+PROFIL_DEFAUT = {
+    'nom_affiche': '--CoVAPSy 2026--',
+    'kp': 0.050,
+    'ti': 0.4,
+    'direction_centre_deg': 0,
+    'direction_offset_deg': -3,
+    'direction_gauche_deg': 30,
+    'direction_droite_deg': -30,
+    'watchdog_ms': 2000,
+}
+REPONSES_PROFIL = {
+    b'ok': 'Profil STM32 appliqué',
+    b'invalide': 'Profil STM32 refusé, valeurs invalides',
+    b'mouvement': 'Profil STM32 refusé, véhicule en mouvement ou propulsion hors neutre',
+    b'expire': 'Profil STM32 refusé, trame expirée',
+}
 
 port_serie = s.Serial(port='/dev/ttyACM0', baudrate=115200, bytesize=8, parity='N',
                       stopbits=1, timeout=0, write_timeout=0.05,
@@ -41,29 +61,117 @@ class NoeudCommande(Node):
         # /stm32_read
         self.publisher_debug = self.create_publisher(Float64MultiArray, 'stm32_read', 10)
 
+        for nom, valeur in PROFIL_DEFAUT.items():
+            self.declare_parameter(nom, valeur)
+        self._profil_id = time.monotonic_ns() % 99999999
+        self._profil_en_attente = None
+        self._profil_resultat = None
+        self._profil_demarrage = time.monotonic() + PROFIL_DEMARRAGE_S
+        self._telemetrie_recue = False
+        self.add_on_set_parameters_callback(self._modifier_profil)
         self.get_logger().info('noeud cree')
 
     def _cmd_ackermann_callback(self, message):
-        direction = 90 + math.degrees(message.steering_angle) - 3
+        direction = 90 + math.degrees(message.steering_angle)
         vitesse = 4000 + message.speed * 1000
         if not (0 <= vitesse <= 99999 and 0 <= direction <= 999):
             self.get_logger().warn("Consigne Ackermann impossible à encoder sur l’UART")
             return
 
         trame = f'v{int(vitesse):05d}d{int(direction):03d}\r'.encode('ascii')
+        erreur = self._ecrire_trame(trame)
+        if erreur:
+            self.get_logger().error(erreur)
+
+    def _ecrire_trame(self, trame):
         if self._ecriture_interrompue:
-            # Invalider un éventuel fragment avant d'envoyer la nouvelle commande.
+            # Invalider un éventuel fragment avant d'envoyer la nouvelle trame.
             trame = b'!\r' + trame
         try:
             self._ecriture_interrompue = port_serie.write(trame) != len(trame)
         except (s.SerialException, OSError) as exc:
             self._ecriture_interrompue = True
-            self.get_logger().error(f"Erreur d'écriture série : {exc}")
-        else:
-            if self._ecriture_interrompue:
-                self.get_logger().error("Écriture série incomplète")
+            return f"Erreur d’écriture série : {exc}"
+        if self._ecriture_interrompue:
+            return "Écriture série incomplète"
+        return None
+
+    def _envoyer_profil(self, profil):
+        nom = profil['nom_affiche']
+        kp, ti = profil['kp'], profil['ti']
+        centre = profil['direction_centre_deg']
+        offset = profil['direction_offset_deg']
+        gauche = profil['direction_gauche_deg']
+        droite = profil['direction_droite_deg']
+        watchdog = profil['watchdog_ms']
+        if not (re.fullmatch(r'[ -~]{1,16}', nom) and ',' not in nom
+                and 0 <= kp <= 1 and 0.05 <= ti <= 10
+                and -30 <= droite < centre < gauche <= 30
+                and -25 <= offset <= 25 and 100 <= watchdog <= 10000):
+            self.get_logger().info(REPONSES_PROFIL[b'invalide'])
+            return False
+
+        self._profil_id = self._profil_id % 99999999 + 1
+        self._profil_resultat = None
+        trame = (
+            f'p,{self._profil_id},{round(kp * 1_000_000)},{round(ti * 1_000_000)},'
+            f'{centre},{offset},{gauche},{droite},{watchdog},{nom}\r'
+        ).encode('ascii')
+        erreur = self._ecrire_trame(trame)
+        if erreur:
+            self.get_logger().info(f"Profil STM32 non envoyé, {erreur}")
+            return False
+        self._profil_en_attente = time.monotonic() + PROFIL_ATTENTE_S
+        return True
+
+    def _verifier_reponse_profil(self):
+        if self._profil_en_attente is not None and time.monotonic() >= self._profil_en_attente:
+            self._profil_en_attente = None
+            self.get_logger().info('Aucune réponse du STM32 au profil')
+
+    def _modifier_profil(self, parametres):
+        modifications = {p.name: p.value for p in parametres if p.name in PROFIL_DEFAUT}
+        if not modifications:
+            return SetParametersResult(successful=True)
+        if self._profil_demarrage is not None or self._profil_en_attente is not None:
+            return SetParametersResult(successful=False, reason="Profil STM32 de démarrage en cours")
+        if any(type(valeur) is not type(PROFIL_DEFAUT[nom]) for nom, valeur in modifications.items()):
+            return SetParametersResult(successful=False, reason="Type de paramètre du profil invalide")
+
+        profil = {nom: self.get_parameter(nom).value for nom in PROFIL_DEFAUT}
+        profil.update(modifications)
+        if not self._envoyer_profil(profil):
+            return SetParametersResult(successful=False, reason="Profil STM32 non envoyé")
+
+        # Attendre la confirmation avant de modifier la valeur du paramètre ROS.
+        while self._profil_en_attente is not None:
+            self._lire_port_serie()
+            self._verifier_reponse_profil()
+            if self._profil_en_attente is not None:
+                time.sleep(0.01)
+        if self._profil_resultat == b'ok':
+            return SetParametersResult(successful=True)
+        return SetParametersResult(successful=False, reason="Profil STM32 non confirmé")
+
+    def _decoder_reponse_profil(self, trame):
+        match = re.fullmatch(rb'p,([0-9]{1,8}),(ok|invalide|mouvement|expire)', trame)
+        if match and self._profil_en_attente is not None and int(match[1]) == self._profil_id:
+            self._profil_resultat = match[2]
+            self._profil_en_attente = None
+            self.get_logger().info(REPONSES_PROFIL[self._profil_resultat])
 
     def _lire_port_serie_callback(self):
+        self._lire_port_serie()
+        self._verifier_reponse_profil()
+        if self._profil_demarrage is not None:
+            if self._telemetrie_recue:
+                self._profil_demarrage = None
+                self._envoyer_profil({nom: self.get_parameter(nom).value for nom in PROFIL_DEFAUT})
+            elif time.monotonic() >= self._profil_demarrage:
+                self._profil_demarrage = None
+                self.get_logger().info('Aucune télémétrie du STM32 pour envoyer le profil de démarrage')
+
+    def _lire_port_serie(self):
         try:
             donnees = port_serie.read(min(port_serie.in_waiting, LECTURE_MAX_OCTETS))
         except (s.SerialException, OSError) as exc:
@@ -73,7 +181,11 @@ class NoeudCommande(Node):
         for octet in donnees:
             if octet == ord('\n'):
                 if not self._ligne_rx_trop_longue and self._ligne_rx.endswith(b'\r'):
-                    self._decoder_trame_stm32(self._ligne_rx[:-1])
+                    trame = self._ligne_rx[:-1]
+                    if trame.startswith(b'p,'):
+                        self._decoder_reponse_profil(trame)
+                    else:
+                        self._decoder_trame_stm32(trame)
                 self._ligne_rx.clear()
                 self._ligne_rx_trop_longue = False
             elif len(self._ligne_rx) < TELEMETRIE_MAX_OCTETS:
@@ -90,6 +202,7 @@ class NoeudCommande(Node):
             match = re.fullmatch(rb'v\s*(-?\d+)u\s*(-?\d+)b\s*(-?\d+)y\s*(-?\d+)w\s*(-?\d+)', trame)
             
             if match:
+                self._telemetrie_recue = True
                 # timestamp
                 t = self.get_clock().now()
                 seconds = t.seconds_nanoseconds()[0]
