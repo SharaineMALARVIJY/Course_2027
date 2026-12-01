@@ -1,6 +1,0 @@
-../Core/Src/CoVAPSy_TF051.c:12:6:u8g_Delay	1
-../Core/Src/CoVAPSy_TF051.c:15:6:u8g_xMicroDelay	3
-../Core/Src/CoVAPSy_TF051.c:27:6:u8g_MicroDelay	1
-../Core/Src/CoVAPSy_TF051.c:30:6:u8g_10MicroDelay	1
-../Core/Src/CoVAPSy_TF051.c:34:9:u8g_com_arm_stm32_sh_i2c_fn	5
-../Core/Src/CoVAPSy_TF051.c:67:6:tf051_init	1

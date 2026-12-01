@@ -11,6 +11,5 @@ Copie de référence des paquets récupérés sur la voiture. Le fichier
 
 Les fichiers d’origine, dont les licences présentes, sont conservés.
 Les pilotes externes restent dans leurs dépôts respectifs. Le manifeste
-`dependencies.repos` à la racine référence le lidar utilisé par le lancement
-actif et la version de RealSense récupérée sur la voiture, au commit
-`9a11121700cb4780e273e34141f6402fe184321d` du [dépôt RealSense](https://github.com/realsenseai/realsense-ros).
+`dependencies.repos` suit les branches ROS 2 de RPLIDAR et RealSense. Les
+révisions de la copie récupérée sur la Pi y figurent en commentaires.

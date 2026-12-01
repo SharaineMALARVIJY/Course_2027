@@ -6,7 +6,7 @@
 - Lidar : SLAMTEC RPLIDAR C1
 - batteries : 2 * NiMH 7.2 V 
 - Ultra-Son : SFR10
-- Dynamixel : HerculeX
+- Dynamixel : HerkuleX
 - capteur IR : None
 - accéléoromètre/gyromètre : Bosh BNO055
 - Fourche optique : TT Electronics OPB815L, OPB815WZ Series

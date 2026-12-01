@@ -1,0 +1,5 @@
+# Build CubeIDE et captures de debug générés localement.
+/Debug/
+/Release/
+/SWV_export/
+/CoVAPSy_UART_asservissement_vitesse_v13 Debug.launch
