@@ -82,10 +82,16 @@ source /opt/ros/jazzy/setup.bash
 source install/setup.bash
 ```
 
-Avec une installation `--symlink-install`, un changement limité à un fichier
-Python existant est pris en compte au prochain lancement. Si de nouveaux
-fichiers doivent être installés par le paquet ou si `Stm32Telemetry.msg`
-change, relancer `colcon build --symlink-install --packages-select low_level`.
+Reconstruire `low_level` après une modification du bridge ou de
+l’odométrie. CMake installe les exécutables Python renommés sous forme
+de copies sur la Pi, même avec `--symlink-install`. Reconstruire aussi
+après une modification de `Stm32Telemetry.msg` ou l’ajout d’un nouveau
+fichier à installer.
+
+```sh
+colcon build --symlink-install --packages-select low_level
+source install/setup.bash
+```
 
 Si le dépôt contient des modifications locales ou si la branche diffère,
 les examiner avant le pull. Pour actualiser un pilote déjà importé,
