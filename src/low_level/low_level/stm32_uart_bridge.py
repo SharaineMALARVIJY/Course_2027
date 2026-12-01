@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 from ackermann_msgs.msg import AckermannDrive
 from ament_index_python.packages import get_package_share_directory
 from pathlib import Path
@@ -12,14 +13,15 @@ import signal
 import time
 import math
 import re # pour la lecture
-from std_msgs.msg import Float64MultiArray  # /stm32_read
+from low_level.msg import Stm32Telemetry
 
-# facteurs pour BNO055 (2 configurations possibles pour GYRO_TO_RAD)
-YAW_FACTOR = (2.0 * math.pi) / 5760.0
-GYRO_TO_RADS = (math.pi / 180.0) / 16.0  # mode DPS : Résolution de 16 LSB/dps -> rad/s
-#GYRO_TO_RADS = 1.0 / 900.0  # mode RPS : 1 LSB = 1/900 rad/s
 
-TELEMETRIE_MAX_OCTETS = 64
+TELEMETRIE_MAX_OCTETS = 128
+CHAMPS_UART = (
+    'speed_mm_s', 'battery_mv', 'qx', 'qy', 'qz', 'qw', 'yaw_mdeg',
+    'yaw_rate_urad_s', 'accel_x_mm_s2', 'accel_y_mm_s2', 'imu_valid',
+    'range_mm', 'range_valid',
+)
 LECTURE_MAX_OCTETS = 512
 PROFIL_ATTENTE_S = 1.0
 PROFIL_DEMARRAGE_S = 5.0
@@ -55,15 +57,8 @@ class NoeudCommande(Node):
         # lecture
         self._ligne_rx = bytearray()
         self._ligne_rx_trop_longue = False
-        self.vitesse_stm32 = 0
-        self.yaw = 0
-        self.yaw_rate = 0
-        self.distance_us = 0
-        self.tension_batterie = 0
-        self.timer_lecture = self.create_timer(0.02, self._lire_port_serie_callback) # 50Hz
-
-        # /stm32_read
-        self.publisher_debug = self.create_publisher(Float64MultiArray, 'stm32_read', 10)
+        self.publisher_stm32 = self.create_publisher(Stm32Telemetry, 'stm32', 10)
+        self.timer_lecture = self.create_timer(0.02, self._lire_port_serie_callback)
 
         # Le choix du fichier se fait au démarrage. Les champs du profil restent réglables.
         nom_profil = self.declare_parameter(
@@ -216,47 +211,38 @@ class NoeudCommande(Node):
                 self._ligne_rx_trop_longue = True
 
     def _decoder_trame_stm32(self, trame):
-        """ 
-        Décode le format "v%5uu%3ub%4uy%6dw%6d" du STM32
-        """
+        """Convertir les entiers UART dans les unités du message ROS."""
+        champs = trame.split(b',')
+        if champs[0] != b't' or len(champs) != len(CHAMPS_UART) + 1:
+            return
         try:
-            # Cette regex cherche l'ordre exact des lettres v, u, b, y, w et capture les nombres (positifs ou négatifs) entre elles
-            match = re.fullmatch(rb'v\s*(-?\d+)u\s*(-?\d+)b\s*(-?\d+)y\s*(-?\d+)w\s*(-?\d+)', trame)
-            
-            if match:
-                self._telemetrie_recue = True
-                # timestamp
-                t = self.get_clock().now()
-                seconds = t.seconds_nanoseconds()[0]
-                nanoseconds = t.seconds_nanoseconds()[1]
+            mesures = dict(zip(CHAMPS_UART, map(int, champs[1:])))
+        except ValueError:
+            return
 
-                # Extraction des groupes capturés par la regex (convertis en float pour le tableau de debug)
-                vitesse_stm32_raw    = float(match.group(1))
-                self.distance_us      = float(match.group(2))
-                self.tension_batterie = float(match.group(3))
-                yaw_raw          = float(match.group(4))
-                yaw_rate_raw     = float(match.group(5))
+        if not (0 <= mesures['battery_mv'] <= 0xFFFFFFFF
+                and mesures['imu_valid'] in (0, 1) and mesures['range_valid'] in (0, 1)):
+            return
+        # Une trame complète valide le dialogue UART même si son bloc IMU est invalide.
+        self._telemetrie_recue = True
+        msg = Stm32Telemetry()
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.header.frame_id = 'base_link'
+        msg.speed_m_s = mesures['speed_mm_s'] / 1000.0
+        msg.battery_mv = mesures['battery_mv']
+        msg.orientation.x = mesures['qx'] / 1_000_000.0
+        msg.orientation.y = mesures['qy'] / 1_000_000.0
+        msg.orientation.z = mesures['qz'] / 1_000_000.0
+        msg.orientation.w = mesures['qw'] / 1_000_000.0
+        msg.yaw_deg = mesures['yaw_mdeg'] / 1000.0
+        msg.yaw_rate_rad_s = mesures['yaw_rate_urad_s'] / 1_000_000.0
+        msg.accel_x_m_s2 = mesures['accel_x_mm_s2'] / 1000.0
+        msg.accel_y_m_s2 = mesures['accel_y_mm_s2'] / 1000.0
+        msg.imu_valid = bool(mesures['imu_valid'])
+        msg.range_m = mesures['range_mm'] / 1000.0
+        msg.range_valid = bool(mesures['range_valid'])
+        self.publisher_stm32.publish(msg)
 
-                # calculs
-                self.vitesse_stm32 = (vitesse_stm32_raw - 4000) / 1000
-                self.yaw = -yaw_raw * YAW_FACTOR
-                self.yaw_rate = yaw_rate_raw * GYRO_TO_RADS
-
-                # /stm32_read
-                msg_stm32 = Float64MultiArray()
-                msg_stm32.data = [
-                    float(seconds),         # data[0] -> Timestamp (s)
-                    self.vitesse_stm32,     # data[1] -> Vitesse (m/s)
-                    self.distance_us,       # data[2] -> Ultrason
-                    self.tension_batterie,  # data[3] -> Batterie (mV)
-                    self.yaw,               # data[4] -> Yaw (rad)
-                    self.yaw_rate,          # data[5] -> Yaw Rate (rad/s)
-                    float(nanoseconds)      # data[6] -> Timestamp (ns)
-                ]
-                self.publisher_debug.publish(msg_stm32)
-                
-        except Exception as e:
-            self.get_logger().warn(f"Échec du décodage de la trame : {trame} | Erreur: {e}")
 
 def main(args=None):
     arret_demande = False

@@ -84,14 +84,35 @@ source install/setup.bash
 
 Avec une installation `--symlink-install`, un changement limité à un fichier
 Python existant est pris en compte au prochain lancement. Si de nouveaux
-fichiers doivent être installés par le paquet, par exemple un nouveau YAML
-de profil, relancer `colcon build --symlink-install --packages-select low_level`.
+fichiers doivent être installés par le paquet ou si `Stm32Telemetry.msg`
+change, relancer `colcon build --symlink-install --packages-select low_level`.
 
 Si le dépôt contient des modifications locales ou si la branche diffère,
 les examiner avant le pull. Pour actualiser un pilote déjà importé,
 vérifier sa branche dans son dossier et effectuer son propre
 `git pull --ff-only`, puis reconstruire. Le flash STM32 est une opération
 distincte du pull Git et du build ROS 2.
+
+### Migration vers le message typé `/stm32`
+
+Le point 4 fait passer `low_level` de `ament_python` à `ament_cmake` pour
+générer son message tout en conservant les exécutables Python. Après le
+pull, si cette version remplace une ancienne installation du paquet,
+mettre de côté les anciens dossiers `build/low_level` et
+`install/low_level`, puis reconstruire dans un terminal qui charge ROS
+Jazzy avant le workspace.
+
+```sh
+cd ~/ros2_ws
+source /opt/ros/jazzy/setup.bash
+colcon build --symlink-install --packages-up-to low_level
+source install/setup.bash
+ros2 interface show low_level/msg/Stm32Telemetry
+```
+
+Le firmware du point 4 doit être flashé avant de lancer ce bridge.
+Les consommateurs de `/stm32_read` doivent passer au nouveau sujet typé
+`/stm32`, dont l’odométrie fournie dans ce paquet.
 
 ## Lancement
 
@@ -114,8 +135,8 @@ partagé du paquet ROS. Le nom du fichier est dérivé du nom de profil en
 minuscules. Pour observer la télémétrie depuis un autre terminal :
 
 ```sh
-ros2 topic echo /stm32_read
-ros2 topic hz /stm32_read
+ros2 topic echo /stm32
+ros2 topic hz /stm32
 ```
 
 ## Fonctionnement du bridge STM32
@@ -128,19 +149,37 @@ ros2 topic hz /stm32_read
   de vitesse représentent les mm/s avec un offset de 4000 et les trois
   chiffres de direction représentent les degrés avec un offset de 90.
   Les valeurs hors capacité de ces champs sont ignorées et signalées.
-- Le STM32 émet la télémétrie `v…u…b…y…w…\r\n` autour de 20 Hz.
-  Le bridge la publie sur `stm32_read` (`std_msgs/msg/Float64MultiArray`).
-  L’ordre des sept valeurs est le suivant.
+- Le STM32 émet autour de 20 Hz. Le bridge publie `/stm32` avec le type
+  `low_level/msg/Stm32Telemetry` et le repère `base_link`.
+- La télémétrie UART utilise des entiers séparés par des virgules.
 
-| Index | Valeur | Unité |
-| --- | --- | --- |
-| 0 | Horodatage ROS, secondes | s |
-| 1 | Vitesse signée | m/s |
-| 2 | Champ ultrason, actuellement à zéro | brut |
-| 3 | Tension batterie | mV |
-| 4 | Cap avec signe ROS | rad |
-| 5 | Vitesse angulaire autour de Z | rad/s |
-| 6 | Horodatage ROS, partie nanosecondes | ns |
+```text
+t,vitesse_mm_s,batterie_mv,qx,qy,qz,qw,yaw_mdeg,gyro_z_urad_s,ax_mm_s2,ay_mm_s2,imu_valide,distance_mm,distance_valide\r\n
+```
+
+Le quaternion UART est exprimé en millionièmes. Le bridge le convertit
+en quaternion sans unité et convertit les mesures dans les unités ci-dessous.
+Sur Sorbonne1, le firmware applique le montage mesuré du BNO055. L’axe X
+du châssis correspond à Y capteur et l’axe Y du châssis à −X capteur.
+La même rotation est appliquée au quaternion.
+
+| Champ ROS | Unité ou type |
+| --- | --- |
+| `header` | Horodatage à la réception et repère du châssis |
+| `speed_m_s` | m/s, signée selon l’ESC |
+| `battery_mv` | mV |
+| `orientation` | Quaternion X, Y, Z, W |
+| `yaw_deg` | Degrés, calculé à partir du quaternion |
+| `yaw_rate_rad_s` | rad/s autour de Z |
+| `accel_x_m_s2`, `accel_y_m_s2` | m/s², X vers l’avant et Y vers la gauche |
+| `imu_valid` | Booléen partagé par le quaternion, le yaw, le gyro et les accélérations |
+| `range_m`, `range_valid` | Distance en mètres et validité. Sonar inactif pour le moment. |
+
+Le STM32 continue à publier si l’IMU est invalide. Les valeurs IMU
+précédentes restent disponibles et les lignes Yaw et Gz de l’écran
+portent un `x` au bord droit. L’odométrie suspend l’intégration pendant
+la coupure et reprend à partir du premier horodatage valide.
+Le firmware et les nœuds ROS doivent utiliser la même version du protocole.
 
 Le watchdog est exécuté par TIM6. À l’expiration, le STM32 met l’ESC au
 neutre et commande le centre de direction. Seule une commande valide

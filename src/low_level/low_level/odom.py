@@ -1,9 +1,9 @@
+#!/usr/bin/env python3
 import rclpy
 from rclpy.node import Node
 import math
-from std_msgs.msg import Float64MultiArray
+from low_level.msg import Stm32Telemetry
 from nav_msgs.msg import Odometry
-from ackermann_msgs.msg import AckermannDrive
 # tf
 from tf2_ros import TransformBroadcaster
 from geometry_msgs.msg import TransformStamped
@@ -21,13 +21,8 @@ class NoeudOdom(Node):
         self.last_time = None
         self.last_vitesse = 0.0
         self.last_yaw = 0.0
-        self.speed_sign = 1
+        self.create_subscription(Stm32Telemetry, 'stm32', self._stm32_callback, 10)
 
-        # Souscription au topic /stm32_read
-        self.create_subscription(Float64MultiArray, 'stm32_read', self._stm32_callback, 10)
-
-        #self.create_subscription(AckermannDrive, '/cmd_ackermann', self.cmd_ackermann_callback, 10)
-        
         # Publisher /odom
         self.publisher_odom = self.create_publisher(Odometry, 'odom', 10)
         
@@ -38,62 +33,35 @@ class NoeudOdom(Node):
         
         self.get_logger().info('Nœud Odométrie')
 
-    # def cmd_ackermann_callback(self, msg):
-    #     if msg.speed < 0.0:
-    #         self.speed_sign = -1.0
-    #     elif msg.speed > 0.0:
-    #         self.speed_sign = 1.0
-    #     # Si speed == 0, on garde le dernier signe connu.
-
-
     def _stm32_callback(self, msg):
-        # Sécurité structurelle pour éviter le crash d'index
-        if len(msg.data) < 7:
+        if not msg.imu_valid:
+            # La prochaine mesure valide établira une nouvelle référence temporelle.
+            self.last_time = None
             return
 
-        # Extraction et reconstruction du temps avec les bonnes variables
-        sec = int(msg.data[0])
-        ns = int(msg.data[6])
-        current_time = rclpy.time.Time(seconds=sec, nanoseconds=ns)
+        current_time = rclpy.time.Time.from_msg(msg.header.stamp)
+        vitesse = msg.speed_m_s
+        yaw_rate = msg.yaw_rate_rad_s
+        # Le quaternion donne le cap plan. Le gyro Z donne la vitesse angulaire.
+        q = msg.orientation
+        self.yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y),
+                              1.0 - 2.0 * (q.y * q.y + q.z * q.z))
 
-        vitesse = self.speed_sign * msg.data[1]       # en m/s
-        yaw_capteur = msg.data[4]    # en rad
-        yaw_rate = msg.data[5]       # en rad/s
+        if self.last_time is not None:
+            dt = (current_time - self.last_time).nanoseconds / 1e9
+            if 0.0 < dt <= 0.5:
+                vitesse_moyenne = (self.last_vitesse + vitesse) / 2.0
+                # Moyenne angulaire sur l’arc court, y compris au passage de ±pi.
+                diff_yaw = self.yaw - self.last_yaw
+                yaw_moyen = self.last_yaw + math.atan2(math.sin(diff_yaw), math.cos(diff_yaw)) / 2.0
+                self.x += vitesse_moyenne * math.cos(yaw_moyen) * dt
+                self.y += vitesse_moyenne * math.sin(yaw_moyen) * dt
 
-        # 1. Calcul du Delta T
-        if self.last_time is None:
-            self.last_time = current_time
-            self.last_vitesse = vitesse
-            self.last_yaw = yaw_capteur
-            return
-            
-        dt = (current_time - self.last_time).nanoseconds / 1e9
+        # Mettre à jour la référence même lorsque le pas a été ignoré.
         self.last_time = current_time
-
-        # Sécurité temporelle
-        if dt <= 0.0 or dt > 0.5:
-            return
-
-        # 2. Mise à jour du Yaw actuel
-        self.yaw = yaw_capteur
-
-        # 3. Intégration trapézoïdale sécurisée
-        vitesse_moyenne = (self.last_vitesse + vitesse) / 2.0
-        
-        # Sécurité anti-saut de PI à -PI
-        diff_yaw = math.atan2(math.sin(yaw_capteur - self.last_yaw), math.cos(yaw_capteur - self.last_yaw))
-        yaw_moyen = self.last_yaw + (diff_yaw / 2.0)
-
-        self.x += vitesse_moyenne * math.cos(yaw_moyen) * dt
-        self.y += vitesse_moyenne * math.sin(yaw_moyen) * dt
-
         self.last_vitesse = vitesse
         self.last_yaw = self.yaw
-        
-        # ... Tout le reste de ton code (quaternions, msg_odom, tf) est parfait !
-
-        # Conversion du temps au format de message ROS 2 pour l'envoi
-        ros_stamp = current_time.to_msg()
+        ros_stamp = msg.header.stamp
 
         # Calcul du Quaternion (réutilisé pour l'Odom et la TF)
         qz = math.sin(self.yaw / 2.0)

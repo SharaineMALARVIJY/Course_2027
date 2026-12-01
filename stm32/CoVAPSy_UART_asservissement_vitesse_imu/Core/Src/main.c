@@ -33,6 +33,7 @@
 #include "CoVAPSy_AX12.h"
 #include <string.h>
 #include <stdio.h>
+#include <math.h>
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -55,6 +56,9 @@
 #define ECRAN_PERIODE_MS 250U
 #define IMU_CONFIG_PERIODE_MS 25U
 #define IMU_I2C_TIMEOUT_MS 5U
+#define IMU_QUATERNION_ECHELLE 16384.0f
+#define IMU_GYRO_URAD_S_PAR_POINT (3141592.654f / (180.0f * 16.0f))
+#define IMU_YAW_MDEG_PAR_RAD (180000.0f / 3.141592654f)
 #define ECRAN_I2C_TIMEOUT_MS 18U
 #define UART_TX_TIMEOUT_MS 10U
 
@@ -272,7 +276,7 @@ static uint8_t configurer_imu(void)
 	static uint8_t configuration[][2] = {
 		{PAGE_SWAP, 0}, {MODE_REG, 0}, {PAGE_SWAP, 1},
 		{ACC_CONF, 0x08}, {GYR_CONF_0, 0x23}, {GYR_CONF_1, 0}, {MAG_CONF, 0x1B},
-		{PAGE_SWAP, 0}, {TEMP_SOURCE, 0x01}, {UNIT_SEL, 0x01}, {PWR_MODE, 0x00},
+		{PAGE_SWAP, 0}, {TEMP_SOURCE, 0x01}, {UNIT_SEL, 0x00}, {PWR_MODE, 0x00},
 		{MODE_REG, FUSION_MODE},
 	};
 
@@ -295,14 +299,62 @@ static uint8_t configurer_imu(void)
 	return 0;
 }
 
-static void lire_imu(int16_t *yaw, int16_t *gyro)
+typedef struct {
+	int32_t qx, qy, qz, qw; // Quaternion normalisé, en millionièmes.
+	int32_t yaw_mdeg, gyro_urad_s;
+	int32_t accel_x_mm_s2, accel_y_mm_s2;
+} MesureImu;
+
+static int16_t mot_imu(const uint8_t *octets)
 {
-	// Le gyro Z et le cap Euler occupent quatre registres contigus.
-	uint8_t mesures[4];
-	if (lire_registres_imu(GYRO_Z_16bits, mesures, sizeof mesures)) {
-		*gyro = (int16_t)((uint16_t)mesures[1] << 8 | mesures[0]);
-		*yaw = (int16_t)((uint16_t)mesures[3] << 8 | mesures[2]);
-	}
+	return (int16_t)((uint16_t)octets[1] << 8 | octets[0]);
+}
+
+static uint8_t lire_imu(MesureImu *mesure)
+{
+	// 0x18 à 0x2b : gyro Z, Euler, quaternion WXYZ, accélération linéaire X/Y.
+	uint8_t donnees[20];
+	if (!lire_registres_imu(GYRO_Z_16bits, donnees, sizeof donnees))
+		return 0;
+
+	// Repère mesuré sur Sorbonne1 : X châssis = Y capteur, Y châssis = -X capteur.
+	// Composer l’orientation du capteur avec une rotation châssis → capteur de +90° autour de Z.
+	float capteur_w = mot_imu(donnees + 8) / IMU_QUATERNION_ECHELLE;
+	float capteur_x = mot_imu(donnees + 10) / IMU_QUATERNION_ECHELLE;
+	float capteur_y = mot_imu(donnees + 12) / IMU_QUATERNION_ECHELLE;
+	float capteur_z = mot_imu(donnees + 14) / IMU_QUATERNION_ECHELLE;
+	const float demi_racine_deux = 0.7071067812f;
+	float w = (capteur_w - capteur_z) * demi_racine_deux;
+	float x = (capteur_x + capteur_y) * demi_racine_deux;
+	float y = (capteur_y - capteur_x) * demi_racine_deux;
+	float z = (capteur_w + capteur_z) * demi_racine_deux;
+	float norme = sqrtf(w*w + x*x + y*y + z*z);
+	if (norme == 0.0f)
+		return 0;
+	w /= norme;
+	x /= norme;
+	y /= norme;
+	z /= norme;
+
+	mesure->qx = lroundf(x * 1000000.0f);
+	mesure->qy = lroundf(y * 1000000.0f);
+	mesure->qz = lroundf(z * 1000000.0f);
+	mesure->qw = lroundf(w * 1000000.0f);
+	mesure->yaw_mdeg = lroundf(atan2f(2.0f * (w*z + x*y), 1.0f - 2.0f * (y*y + z*z))
+	                            * IMU_YAW_MDEG_PAR_RAD);
+	mesure->gyro_urad_s = lroundf(mot_imu(donnees) * IMU_GYRO_URAD_S_PAR_POINT);
+	// UNIT_SEL = 0 : 100 points par m/s², donc 10 mm/s² par point.
+	mesure->accel_x_mm_s2 = (int32_t)mot_imu(donnees + 18) * 10;
+	mesure->accel_y_mm_s2 = -(int32_t)mot_imu(donnees + 16) * 10;
+	return 1;
+}
+
+static void formater_milli(char *texte, size_t taille, const char *label,
+                           int32_t valeur, const char *unite)
+{
+	uint32_t absolu = valeur < 0 ? -(int64_t)valeur : valeur;
+	snprintf(texte, taille, "%s%s%u.%03u %s", label, valeur < 0 ? "-" : "",
+	         (unsigned int)(absolu / 1000), (unsigned int)(absolu % 1000), unite);
 }
 
 // Interrompre le rafraîchissement courant au premier échec I²C.
@@ -444,7 +496,9 @@ int main(void)
   uint32_t derniere_batterie = debut - BATTERIE_PERIODE_MS;
   uint32_t derniere_telemetrie = debut - TELEMETRIE_PERIODE_MS;
   uint32_t dernier_affichage = debut - ECRAN_PERIODE_MS;
-  int16_t yaw_raw = 0, gyro_raw = 0;
+  MesureImu imu = {.qw = 1000000};
+  uint8_t imu_valide = 0, imu_ecran_valide = 0;
+  int32_t vitesse_signee = 0;
   char lignes_ecran[5][32];
   uint8_t page_ecran = 0;
   uint8_t imu_pret = 0;
@@ -462,15 +516,20 @@ int main(void)
 		}
 
 		if (periode_ecoulee(maintenant, &derniere_telemetrie, TELEMETRIE_PERIODE_MS)) {
-			if (imu_pret)
-				lire_imu(&yaw_raw, &gyro_raw);
-			int32_t vitesse = vitesse_mesuree_mm_s;
+			// Conserver la dernière mesure si cette lecture échoue et signaler son invalidité.
+			imu_valide = imu_pret && lire_imu(&imu);
+			vitesse_signee = vitesse_mesuree_mm_s;
 			if (esc_state < 0)
-				vitesse = -vitesse;
-			char trame[64];
-			int longueur = snprintf(trame, sizeof trame, "v%5uu%3ub%4uy%6dw%6d\r\n",
-			                        (unsigned int)(vitesse + 4000), 0U,
-			                        (unsigned int)tensionBatterie, yaw_raw, gyro_raw);
+				vitesse_signee = -vitesse_signee;
+			// Sonar inactif jusqu’au point 5. Les deux derniers champs restent à zéro.
+			char trame[128];
+			int longueur = snprintf(trame, sizeof trame,
+			                        "t,%ld,%lu,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%ld,%u,0,0\r\n",
+			                        (long)vitesse_signee, (unsigned long)tensionBatterie,
+			                        (long)imu.qx, (long)imu.qy, (long)imu.qz, (long)imu.qw,
+			                        (long)imu.yaw_mdeg, (long)imu.gyro_urad_s,
+			                        (long)imu.accel_x_mm_s2, (long)imu.accel_y_mm_s2,
+			                        (unsigned int)imu_valide);
 			HAL_UART_Transmit(&huart2, (uint8_t *)trame, longueur, UART_TX_TIMEOUT_MS);
 		}
 
@@ -482,10 +541,11 @@ int main(void)
 		if (AFFICHAGE && !page_ecran &&
 		    periode_ecoulee(maintenant, &dernier_affichage, ECRAN_PERIODE_MS)) {
 			snprintf(lignes_ecran[0], sizeof lignes_ecran[0], "%s", profil.nom);
-			snprintf(lignes_ecran[1], sizeof lignes_ecran[1], "vit : %5d mm/s", (int)vitesse_mesuree_mm_s);
+			formater_milli(lignes_ecran[1], sizeof lignes_ecran[1], "Vit : ", vitesse_signee, "m/s");
 			snprintf(lignes_ecran[2], sizeof lignes_ecran[2], "Vbat : %5u mV", (unsigned int)tensionBatterie);
-			snprintf(lignes_ecran[3], sizeof lignes_ecran[3], "yaw_raw : %4d", yaw_raw);
-			snprintf(lignes_ecran[4], sizeof lignes_ecran[4], "yaw_rate_raw : %5d", gyro_raw);
+			formater_milli(lignes_ecran[3], sizeof lignes_ecran[3], "Yaw : ", imu.yaw_mdeg, "deg");
+			formater_milli(lignes_ecran[4], sizeof lignes_ecran[4], "Gz : ", imu.gyro_urad_s / 1000, "rad/s");
+			imu_ecran_valide = imu_valide;
 			ecran_erreur = 0;
 			u8g_FirstPage(&u8g);
 			page_ecran = 1;
@@ -495,6 +555,12 @@ int main(void)
 			u8g_SetFont(&u8g, u8g_font_profont12);
 			for (uint8_t ligne = 0; ligne < 5; ++ligne)
 				u8g_DrawStr(&u8g, 0, 12 * (ligne + 1), lignes_ecran[ligne]);
+			// Toutes les pages utilisent le même état IMU, mémorisé au début du rafraîchissement.
+			if (!imu_ecran_valide) {
+				uint8_t bord_droit = u8g_GetWidth(&u8g) - u8g_GetStrWidth(&u8g, "x");
+				u8g_DrawStr(&u8g, bord_droit, 48, "x");
+				u8g_DrawStr(&u8g, bord_droit, 60, "x");
+			}
 			page_ecran = u8g_NextPage(&u8g) && !ecran_erreur;
 		}
 

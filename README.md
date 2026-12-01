@@ -1,5 +1,10 @@
 # Course 2027
 
+### Voiture réelle
+
+Le [guide du paquet low_level](src/low_level/README.md) couvre le lancement
+sur la Pi, le profil Sorbonne1, la télémétrie typée `/stm32` et l’odométrie.
+
 ### Installation sur macOS en natif
 
 Pour installer **ROS 2 Jazzy** et **Webots** en natif sur Mac Apple Silicon (sans VM ni Docker), suivez les scripts et guides (installation automatisée) sur ce dépôt :
