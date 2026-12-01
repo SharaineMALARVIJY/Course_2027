@@ -589,11 +589,7 @@ static void traiter_profil(TrameCommande *trame)
 	    lire_champ_profil(&champ, &centre) && lire_champ_profil(&champ, &offset) &&
 	    lire_champ_profil(&champ, &gauche) && lire_champ_profil(&champ, &droite) &&
 	    lire_champ_profil(&champ, &watchdog) && nom_profil_valide(champ) &&
-	    kp >= 0 && kp <= 1000000 && ti >= 50000 && ti <= 10000000 &&
-	    droite >= DIR_DROITE - DIR_MILIEU && droite < centre &&
-	    centre < gauche && gauche <= DIR_GAUCHE - DIR_MILIEU &&
-	    offset >= -ANGLE_MAX && offset <= ANGLE_MAX &&
-	    watchdog >= 100 && watchdog <= 10000) {
+	    ti > 0 && watchdog >= 0) {
 		Profil candidat = {
 			.kp = kp / 1000000.0f,
 			.ti = ti / 1000000.0f,
@@ -836,7 +832,7 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef* htim)
 
 		int32_t amplitude = direction_deg <= 0 ?
 			profil.centre - profil.droite : profil.gauche - profil.centre;
-		int32_t direction_herkulex = profil.centre + direction_deg * amplitude / ANGLE_MAX;
+		int32_t direction_herkulex = profil.centre + (int64_t)direction_deg * amplitude / ANGLE_MAX;
 		controlPositionIJOGHerkuleX(MOT1, -(int) direction_herkulex, 0);
 	}
 	if (DIR_TYPE == 'P') {

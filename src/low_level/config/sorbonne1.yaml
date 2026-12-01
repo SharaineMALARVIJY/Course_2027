@@ -1,0 +1,10 @@
+stm32_uart_bridge:
+  ros__parameters:
+    nom_affiche: "Sorbonne1 2027"
+    kp: 0.050
+    ti: 0.4
+    direction_centre_deg: 0
+    direction_offset_deg: -3
+    direction_gauche_deg: 30
+    direction_droite_deg: -30
+    watchdog_ms: 2000
