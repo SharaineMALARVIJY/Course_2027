@@ -45,7 +45,8 @@ class NoeudCommande(Node):
     def __init__(self):
         super().__init__('stm32_uart_bridge')
         # écriture
-        self._ecriture_interrompue = False
+        # Un fragment peut subsister si le bridge précédent s’est arrêté pendant une écriture.
+        self._resynchroniser_ecriture = True
         self.create_subscription(AckermannDrive, 'cmd_ackermann', self._cmd_ackermann_callback, 1)
         
         # lecture
@@ -84,15 +85,15 @@ class NoeudCommande(Node):
             self.get_logger().error(erreur)
 
     def _ecrire_trame(self, trame):
-        if self._ecriture_interrompue:
+        if self._resynchroniser_ecriture:
             # Invalider un éventuel fragment avant d'envoyer la nouvelle trame.
             trame = b'!\r' + trame
         try:
-            self._ecriture_interrompue = port_serie.write(trame) != len(trame)
+            self._resynchroniser_ecriture = port_serie.write(trame) != len(trame)
         except (s.SerialException, OSError) as exc:
-            self._ecriture_interrompue = True
+            self._resynchroniser_ecriture = True
             return f"Erreur d’écriture série : {exc}"
-        if self._ecriture_interrompue:
+        if self._resynchroniser_ecriture:
             return "Écriture série incomplète"
         return None
 
