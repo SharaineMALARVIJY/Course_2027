@@ -1,8 +1,11 @@
 from ackermann_msgs.msg import AckermannDrive
-from rcl_interfaces.msg import SetParametersResult
+from ament_index_python.packages import get_package_share_directory
+from pathlib import Path
+from rcl_interfaces.msg import ParameterDescriptor, SetParametersResult
 import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
+from rclpy.parameter import Parameter, parameter_dict_from_yaml_file
 from rclpy.signals import SignalHandlerOptions
 import serial as s
 import signal
@@ -62,7 +65,18 @@ class NoeudCommande(Node):
         # /stm32_read
         self.publisher_debug = self.create_publisher(Float64MultiArray, 'stm32_read', 10)
 
-        for nom, valeur in PROFIL_DEFAUT.items():
+        nom_profil = self.declare_parameter(
+            'profil', 'Sorbonne1', ParameterDescriptor(read_only=True)
+        ).value
+        if not nom_profil or Path(nom_profil).name != nom_profil:
+            raise SystemExit(f"Nom de profil invalide : {nom_profil!r}")
+        fichier = Path(get_package_share_directory('low_level')) / 'config' / f'{nom_profil.lower()}.yaml'
+        if not fichier.is_file():
+            raise SystemExit(f"Profil {nom_profil!r} introuvable : {fichier}")
+
+        parametres = parameter_dict_from_yaml_file(str(fichier), target_nodes=['stm32_uart_bridge'])
+        for nom, defaut in PROFIL_DEFAUT.items():
+            valeur = Parameter.from_parameter_msg(parametres[nom]).value if nom in parametres else defaut
             self.declare_parameter(nom, valeur)
         self._profil_id = time.monotonic_ns() % 99999999
         self._profil_en_attente = None
