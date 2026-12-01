@@ -39,6 +39,7 @@ PROFIL_DEFAUT = {
     'direction_gauche_deg': 30,
     'direction_droite_deg': -30,
     'watchdog_ms': 2000,
+    'sonar_actif': False,
 }
 REPONSES_PROFIL = {
     b'ok': 'Profil STM32 appliqué',
@@ -120,7 +121,7 @@ class NoeudCommande(Node):
         return None
 
     def _envoyer_profil(self, profil):
-        """Valider et envoyer les huit champs du profil dans une seule trame."""
+        """Valider et envoyer le profil dans une seule trame."""
         nom = profil['nom_affiche']
         kp, ti = profil['kp'], profil['ti']
         centre = profil['direction_centre_deg']
@@ -128,7 +129,9 @@ class NoeudCommande(Node):
         gauche = profil['direction_gauche_deg']
         droite = profil['direction_droite_deg']
         watchdog = profil['watchdog_ms']
+        sonar_actif = profil['sonar_actif']
         if not (re.fullmatch(r'[ -~]{1,16}', nom) and ',' not in nom
+                and type(sonar_actif) is bool
                 and 0 <= kp <= 1 and 0.05 <= ti <= 10
                 and -30 <= droite < centre < gauche <= 30
                 and -25 <= offset <= 25 and 100 <= watchdog <= 10000):
@@ -139,7 +142,7 @@ class NoeudCommande(Node):
         self._profil_resultat = None
         trame = (
             f'p,{self._profil_id},{round(kp * 1_000_000)},{round(ti * 1_000_000)},'
-            f'{centre},{offset},{gauche},{droite},{watchdog},{nom}\r'
+            f'{centre},{offset},{gauche},{droite},{watchdog},{nom},{int(sonar_actif)}\r'
         ).encode('ascii')
         erreur = self._ecrire_trame(trame)
         if erreur:

@@ -201,7 +201,7 @@ La même rotation est appliquée au quaternion.
 | `yaw_rate_rad_s` | rad/s autour de Z |
 | `accel_x_m_s2`, `accel_y_m_s2` | m/s², X vers l’avant et Y vers la gauche |
 | `imu_valid` | Booléen partagé par le quaternion, le yaw, le gyro et les accélérations |
-| `range_m`, `range_valid` | Distance en mètres et validité. Sonar inactif pour le moment. |
+| `range_m`, `range_valid` | Distance en mètres et validité. Un sonar désactivé, sans écho ou en panne I²C publie `0.0` et `false`. |
 
 Le STM32 continue à publier si l’IMU est invalide. Les valeurs IMU
 précédentes restent disponibles et les lignes Yaw et Gz de l’écran
@@ -233,11 +233,14 @@ de réception du STM32.
 | `direction_gauche_deg` | +30° | Entier avec `centre < gauche ≤ +30°` |
 | `direction_droite_deg` | −30° | Entier avec `−30° ≤ droite < centre` |
 | `watchdog_ms` | 2000 ms | Entier de 100 à 10 000 ms inclus |
+| `sonar_actif` | `false` | Booléen `true` ou `false` |
 
 À l’arrêt, on peut modifier un champ à la demande :
 
 ```sh
 ros2 param set /stm32_uart_bridge kp 0.060
+ros2 param set /stm32_uart_bridge sonar_actif true
+ros2 param set /stm32_uart_bridge sonar_actif false
 ```
 
 Le bridge renvoie le profil entier. La mise à jour du paramètre ROS est
@@ -245,3 +248,21 @@ validée après confirmation du STM32. Le terminal affiche en `INFO` si
 le profil a été appliqué, refusé ou est resté sans réponse après une
 seconde. Le réglage reste en mémoire. Pour le retrouver au prochain
 lancement, modifier le YAML.
+
+### Sonar SRF10
+
+Au démarrage, le SRF10 est désactivé. Il reste désactivé si le profil
+chargé omet `sonar_actif`. Une trame de profil peut porter le champ final
+`0` ou `1` après le nom du véhicule. Les trames de télémétrie conservent
+le même format.
+
+Une fois le sonar activé, le STM32 déclenche une mesure toutes les
+100 ms et lit le résultat après au moins 65 ms. La boucle principale
+continue de servir l’IMU, l’écran et la télémétrie pendant la conversion.
+L’état interne `sonar_etat`, lisible via SWD avec les symboles de l’ELF,
+distingue `SONAR_HORS_PORTEE` de `SONAR_PANNE_I2C`. Les deux états ont
+la même représentation dans `/stm32`.
+
+Après une mise à jour de la configuration du sonar, flasher le firmware
+correspondant et reconstruire le bridge installé avec
+`colcon build --symlink-install --packages-select low_level`.

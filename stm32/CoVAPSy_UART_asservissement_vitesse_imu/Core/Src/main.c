@@ -60,6 +60,14 @@
 #define IMU_DEMI_RACINE_DEUX_Q14 11585
 #define IMU_GYRO_MRAD_S_PAR_POINT (3141.592654f / (180.0f * 16.0f))
 #define IMU_YAW_MDEG_PAR_RAD (180000.0f / 3.141592654f)
+#define SONAR_ADRESSE (0x70U << 1) // Adresse 7 bits par défaut du SRF10, décalée pour HAL.
+#define SONAR_REG_COMMANDE 0U
+#define SONAR_REG_DISTANCE 2U
+#define SONAR_COMMANDE_CM 0x51U
+#define SONAR_SANS_ECHO_CM 1129U
+#define SONAR_CONVERSION_MS 66U // 65 ms constructeur, plus un tick de marge.
+#define SONAR_PERIODE_MS 100U
+#define SONAR_I2C_TIMEOUT_MS 2U
 #define ECRAN_I2C_TIMEOUT_MS 18U
 #define UART_TX_TIMEOUT_MS 10U
 
@@ -179,6 +187,7 @@ typedef struct {
 	int32_t gauche;
 	int32_t droite;
 	uint32_t watchdog_ms;
+	uint8_t sonar_actif;
 } Profil;
 
 // Profil de démarrage utilisé jusqu’à la première configuration acceptée.
@@ -191,6 +200,7 @@ static Profil profil = {
 	.gauche = DIR_GAUCHE - DIR_MILIEU,
 	.droite = DIR_DROITE - DIR_MILIEU,
 	.watchdog_ms = 2000U,
+	.sonar_actif = 0,
 };
 static volatile uint8_t reinitialiser_pi;
 
@@ -249,6 +259,70 @@ static uint8_t periode_ecoulee(uint32_t maintenant, uint32_t *precedent, uint32_
 		return 0;
 	*precedent += (ecoule / periode) * periode;
 	return 1;
+}
+
+typedef enum {
+	SONAR_INCONNU,
+	SONAR_VALIDE,
+	SONAR_HORS_PORTEE,
+	SONAR_PANNE_I2C
+} SonarEtat;
+
+// Conserver la cause d'invalidité observable via SWD, y compris en Release.
+static volatile SonarEtat sonar_etat = SONAR_INCONNU;
+static uint16_t sonar_distance_mm;
+static uint8_t sonar_conversion_en_cours;
+
+static void actualiser_sonar(void)
+{
+	static uint32_t debut_cycle;
+	static uint32_t debut_conversion;
+	if (!profil.sonar_actif)
+		return;
+
+	uint32_t maintenant = HAL_GetTick();
+
+	if (sonar_conversion_en_cours) {
+		// Le SRF10 ne repond pas sur I2C pendant la conversion.
+		if (maintenant - debut_conversion < SONAR_CONVERSION_MS)
+			return;
+
+		sonar_conversion_en_cours = 0;
+		uint8_t donnees[2];
+		sonar_distance_mm = 0;
+		if (__HAL_I2C_GET_FLAG(&hi2c1, I2C_FLAG_BUSY) ||
+		    HAL_I2C_Mem_Read(&hi2c1, SONAR_ADRESSE, SONAR_REG_DISTANCE, I2C_MEMADD_SIZE_8BIT,
+		                     donnees, sizeof donnees, SONAR_I2C_TIMEOUT_MS) != HAL_OK) {
+			sonar_etat = SONAR_PANNE_I2C;
+			return;
+		}
+
+		uint16_t distance_cm = ((uint16_t)donnees[0] << 8) | donnees[1];
+		if (distance_cm == 0 || distance_cm >= SONAR_SANS_ECHO_CM) {
+			sonar_etat = SONAR_HORS_PORTEE;
+			return;
+		}
+		sonar_distance_mm = distance_cm * 10U;
+		sonar_etat = SONAR_VALIDE;
+		return;
+	}
+
+	if (maintenant - debut_cycle < SONAR_PERIODE_MS)
+		return;
+
+	// Espacer les declenchements et les tentatives apres erreur.
+	debut_cycle = maintenant;
+	uint8_t commande = SONAR_COMMANDE_CM;
+	if (__HAL_I2C_GET_FLAG(&hi2c1, I2C_FLAG_BUSY) ||
+	    HAL_I2C_Mem_Write(&hi2c1, SONAR_ADRESSE, SONAR_REG_COMMANDE, I2C_MEMADD_SIZE_8BIT,
+	                      &commande, sizeof commande, SONAR_I2C_TIMEOUT_MS) != HAL_OK) {
+		sonar_distance_mm = 0;
+		sonar_etat = SONAR_PANNE_I2C;
+		return;
+	}
+
+	debut_conversion = HAL_GetTick();
+	sonar_conversion_en_cours = 1;
 }
 
 static uint8_t lire_registres_imu(uint8_t registre, uint8_t *donnees, uint16_t longueur)
@@ -528,19 +602,19 @@ int main(void)
 			vitesse_signee = vitesse_mesuree_mm_s;
 			if (esc_state < 0)
 				vitesse_signee = -vitesse_signee;
-			// Sonar inactif jusqu’au point 5. Les deux derniers champs restent à zéro.
 			// L’IRQ possède ce tampon jusqu’à la fin du TX. Une nouvelle trame
 			// ne peut l’écraser qu’après la fin ou l’abandon du transfert précédent.
 			static char trame[128];
 			if (huart2.gState != HAL_UART_STATE_READY)
 				HAL_UART_AbortTransmit(&huart2); // La trame précédente avait un créneau entier.
 			int longueur = snprintf(trame, sizeof trame,
-			                        "t,%ld,%lu,%ld,%ld,%ld,%ld,%d,%ld,%ld,%u,0,0\r\n",
+			                        "t,%ld,%lu,%ld,%ld,%ld,%ld,%d,%ld,%ld,%u,%u,%u\r\n",
 			                        (long)vitesse_signee, (unsigned long)tensionBatterie,
 			                        (long)imu.qx, (long)imu.qy, (long)imu.qz, (long)imu.qw,
 			                        (int)imu.gyro_brut,
 			                        (long)imu.accel_x_brut, (long)imu.accel_y_brut,
-			                        (unsigned int)imu_valide);
+			                        (unsigned int)imu_valide, (unsigned int)sonar_distance_mm,
+			                        (unsigned int)(sonar_etat == SONAR_VALIDE));
 			HAL_UART_Transmit_IT(&huart2, (uint8_t *)trame, longueur);
 		}
 
@@ -575,6 +649,7 @@ int main(void)
 			page_ecran = u8g_NextPage(&u8g) && !ecran_erreur;
 		}
 
+		actualiser_sonar();
 		__WFI();
 
     /* USER CODE END WHILE */
@@ -713,11 +788,27 @@ static uint8_t nom_profil_valide(const char *nom)
 	return 1;
 }
 
+// Les anciens profils omettent le dernier champ et désactivent le sonar.
+static uint8_t lire_options_profil(char *nom, uint8_t *sonar_actif)
+{
+	char *separateur = strchr(nom, ',');
+	*sonar_actif = 0;
+	if (separateur != NULL) {
+		const char *valeur = separateur + 1;
+		if (strcmp(valeur, "0") != 0 && strcmp(valeur, "1") != 0)
+			return 0;
+		*sonar_actif = valeur[0] == '1';
+		*separateur = '\0';
+	}
+	return nom_profil_valide(nom);
+}
+
 // Vérifier le format puis appliquer le profil entier avant d’envoyer sa confirmation.
 static void traiter_profil(TrameCommande *trame)
 {
 	char *champ = (char *)trame->octets + 2;
 	int32_t id, kp, ti, centre, offset, gauche, droite, watchdog;
+	uint8_t sonar_actif;
 	const char *resultat = "invalide";
 
 	if (!lire_champ_profil(&champ, &id) || id < 1 || id > 99999999)
@@ -729,7 +820,7 @@ static void traiter_profil(TrameCommande *trame)
 	    lire_champ_profil(&champ, &kp) && lire_champ_profil(&champ, &ti) &&
 	    lire_champ_profil(&champ, &centre) && lire_champ_profil(&champ, &offset) &&
 	    lire_champ_profil(&champ, &gauche) && lire_champ_profil(&champ, &droite) &&
-	    lire_champ_profil(&champ, &watchdog) && nom_profil_valide(champ) &&
+	    lire_champ_profil(&champ, &watchdog) && lire_options_profil(champ, &sonar_actif) &&
 	    ti > 0 && watchdog >= 0) {
 		Profil candidat = {
 			.kp = kp / 1000000.0f,
@@ -739,6 +830,7 @@ static void traiter_profil(TrameCommande *trame)
 			.gauche = gauche,
 			.droite = droite,
 			.watchdog_ms = watchdog,
+			.sonar_actif = sonar_actif,
 		};
 		strcpy(candidat.nom, champ);
 
@@ -748,6 +840,11 @@ static void traiter_profil(TrameCommande *trame)
 		    __HAL_TIM_GET_COMPARE(&htim1, TIM_CHANNEL_1) == VAR_0 &&
 		    (!commande_active || vitesse_consigne_mm_s == 0)) {
 			profil = candidat;
+			if (!profil.sonar_actif) {
+				sonar_conversion_en_cours = 0;
+				sonar_distance_mm = 0;
+				sonar_etat = SONAR_INCONNU;
+			}
 			reinitialiser_pi = 1;
 			resultat = "ok";
 		} else {
