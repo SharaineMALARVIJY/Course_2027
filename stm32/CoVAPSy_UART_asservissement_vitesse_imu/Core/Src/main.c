@@ -617,16 +617,20 @@ static uint8_t preparer_vue_ecran(VueEcran vue, char lignes[5][32],
 		break;
 	}
 	case ECRAN_REGLAGES_PI: {
-		EtatEsc etat = etat_esc;
 		snprintf(lignes[0], sizeof lignes[0], "Reglages PI");
 		formater_milli(lignes[1], sizeof lignes[1], "Kp: ", lroundf(profil.kp * 1000.0f), "");
-		if (etat == ESC_AVANT || etat == ESC_ARRIERE) {
-			float ti = etat == ESC_ARRIERE ? profil.ti / profil.gain_ki_reverse : profil.ti;
-			uint64_t ti_ms = llroundf(ti * 1000.0f);
-			snprintf(lignes[2], sizeof lignes[2], "Ti: %lu.%03lu s",
-			         (unsigned long)(ti_ms / 1000U), (unsigned long)(ti_ms % 1000U));
-		} else {
-			snprintf(lignes[2], sizeof lignes[2], "Ti: PI inactif");
+		// A/R : le Ti du profil en avant, divisé par le gain intégral en arrière.
+		unsigned long ti_av_ms = lroundf(profil.ti * 1000.0f);
+		uint64_t ti_ar_ms = llroundf((profil.ti / profil.gain_ki_reverse) * 1000.0f);
+		int longueur = snprintf(lignes[2], sizeof lignes[2], "Ti A/R: %lu.%03lu/%lu.%03lu s",
+		                        ti_av_ms / 1000U, ti_av_ms % 1000U,
+		                        (unsigned long)(ti_ar_ms / 1000U), (unsigned long)(ti_ar_ms % 1000U));
+		// Réduire la précision pour les profils dont le Ti arrière est très grand.
+		if (longueur > 21) {
+			unsigned long ti_av_dixieme = (ti_av_ms + 50U) / 100U;
+			snprintf(lignes[2], sizeof lignes[2], "Ti A/R:%lu.%lu/%lus",
+			         ti_av_dixieme / 10U, ti_av_dixieme % 10U,
+			         (unsigned long)((ti_ar_ms + 500U) / 1000U));
 		}
 		formater_milli(lignes[3], sizeof lignes[3], "Ant. max: ", lroundf(profil.anticipation_max * 1000.0f), "");
 		formater_milli(lignes[4], sizeof lignes[4], "Ant. facteur: ",

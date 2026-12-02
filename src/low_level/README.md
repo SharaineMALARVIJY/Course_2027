@@ -292,7 +292,7 @@ courante. Les boutons servent uniquement à la navigation.
 | Conduite | Profil, vitesse mesurée, consigne, batterie et état ESC |
 | Capteurs | Sonar, cap Yaw, vitesse de rotation Gz et accélération longitudinale Ax |
 | Asservissement | État ESC, commande avec sa limite de traction ou la mention `Frein`, écart de vitesse, intégrale avec sa borne |
-| Réglages PI | Kp, Ti effectif, maximum et facteur d’anticipation |
+| Réglages PI | Kp, Ti avant et arrière sur une seule ligne (`Ti A/R`), maximum et facteur d’anticipation |
 | ESC / Sécurité | Watchdog, commande de frein, durée minimale du freinage et durée du neutre d’armement arrière |
 | Direction | Centre, offset et butées du profil chargé |
 | Diagnostic vitesse (temporaire) | Magnitude de la fourche, source du signe et arrêt confirmé |
@@ -302,8 +302,9 @@ la page Capteurs, le `x` du sonar correspond à `range_valid=false` et
 les trois marques IMU à `imu_valid=false`. Quand le sonar est désactivé,
 la ligne affiche `disabled` avec le `x`. Le firmware prépare uniquement
 le contenu de la page active et répartit les transferts de l’écran
-sur plusieurs créneaux de télémétrie. Hors traction, les libellés de
-l’écart, de l’intégrale et de `Ti` restent affichés avec `PI inactif`.
+sur plusieurs créneaux de télémétrie. Hors traction, l’écart et
+l’intégrale restent affichés avec `PI inactif`. Les deux valeurs de
+`Ti` restent visibles sur la page Réglages PI, même au neutre.
 
 ## Inversion de marche et asservissement
 
