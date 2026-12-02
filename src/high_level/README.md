@@ -12,7 +12,7 @@ Depuis la racine du workspace ROS 2 sur la Pi :
 cd ~/ros2_ws
 source /opt/ros/jazzy/setup.bash
 source install/setup.bash
-colcon build --symlink-install --packages-select high_level
+colcon build --symlink-install --packages-select low_level high_level
 ```
 
 ## Démarrage
@@ -40,17 +40,26 @@ est installé et que les deux nœuds partagent le même domaine ROS.
 | --- | --- |
 | ↑ / ↓ | Ajouter ou soustraire l’incrément de vitesse |
 | ← / → | Ajouter ou soustraire l’incrément de direction |
+| `w` / `x` | Augmenter ou diminuer le pas de vitesse de 0,05 m/s |
+| `e` / `c` | Augmenter ou diminuer le pas de direction de 0,5° |
 | `s` | Envoyer zéro en vitesse et en direction |
 | `q` ou Ctrl+C | Envoyer le neutre puis quitter |
 
-Les commandes sont envoyées à chaque touche reconnue. Le watchdog du
-STM32 prend le relais quand aucune commande n’est reçue.
+Les flèches et `s` envoient une commande. Les touches de réglage des pas
+modifient seulement l’incrément utilisé par les prochaines flèches.
+Avec Sorbonne1, le watchdog remet l’ESC au neutre après 500 ms sans
+commande valide. Une nouvelle flèche republie la vitesse et la
+direction mémorisées. Utiliser `s` pour remettre ces deux valeurs à zéro.
+
+La consigne de direction est affichée et réglée en degrés. Le nœud
+la convertit en radians au moment de publier le message `AckermannDrive`.
+Les pas restent au moins égaux à 0,05 m/s et 0,5°.
 
 | Paramètre | Valeur par défaut |
 | --- | --- |
 | `topic_name` | `/cmd_ackermann` |
-| `linear_speed_increment` | `1.0` m/s |
-| `steering_angle_increment` | `0.35` rad |
+| `linear_speed_increment` | `0.5` m/s |
+| `steering_angle_increment_deg` | `20.0`° |
 
 Exemple de démarrage avec des pas plus fins :
 
@@ -58,5 +67,5 @@ Exemple de démarrage avec des pas plus fins :
 ros2 run high_level car_teleop --ros-args \
   -p topic_name:=/cmd_ackermann \
   -p linear_speed_increment:=0.25 \
-  -p steering_angle_increment:=0.10
+  -p steering_angle_increment_deg:=5.0
 ```

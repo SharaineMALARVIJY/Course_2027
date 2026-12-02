@@ -234,7 +234,7 @@ de réception du STM32.
 | `direction_offset_deg` | −3° | Entier de −25° à +25° inclus |
 | `direction_gauche_deg` | +30° | Entier avec `centre < gauche ≤ +30°` |
 | `direction_droite_deg` | −30° | Entier avec `−30° ≤ droite < centre` |
-| `watchdog_ms` | 2000 ms | Entier de 100 à 10 000 ms inclus |
+| `watchdog_ms` | 500 ms | Entier de 100 à 10 000 ms inclus |
 | `sonar_actif` | `true` | Booléen `true` ou `false` |
 | `Gain_Ki_Reverse` | 2,0 | Multiplicateur du gain intégral arrière, de 0,000001 à 99,999999 |
 | `anticipation_max` | 0,040 | Commande normalisée de 0 à 1, commune aux deux sens |
@@ -321,7 +321,9 @@ cycle supplémentaire de 20 ms sans nouveau front valide.
 - **Arrière → avant**. Le firmware coupe la traction et attend l’arrêt
   au neutre avant d’engager la marche avant.
 - Une consigne nulle ou une expiration du watchdog annule la transition
-  et remet l’ESC au neutre.
+  et remet l’ESC au neutre. Depuis la marche avant, une consigne nulle
+  laisse la voiture en roue libre. Une consigne de vitesse négative
+  engage le frein du profil, puis peut engager le recul si elle reste active.
 
 Le PI agit sur la vitesse en valeur absolue. L’intégrale est remise à
 zéro en quittant la traction, lors d’un changement d’état et à
