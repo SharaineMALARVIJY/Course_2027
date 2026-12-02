@@ -227,7 +227,7 @@ de réception du STM32.
 
 | Paramètre ROS | Valeur Sorbonne1 | Valeurs acceptées par le bridge |
 | --- | --- | --- |
-| `nom_affiche` | `Sorbonne1 2027` | 1 à 16 caractères ASCII imprimables, virgule exclue |
+| `nom_affiche` | `-Sorbonne1 2027-` | 1 à 16 caractères ASCII imprimables, virgule exclue |
 | `kp` | 0,050 | Décimal de 0 à 1 inclus |
 | `ti` | 0,4 s | Décimal de 0,05 à 10 s inclus |
 | `direction_centre_deg` | 0° | Entier, strictement entre les deux butées |
