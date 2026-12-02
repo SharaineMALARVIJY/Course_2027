@@ -53,6 +53,7 @@ PROFIL_DEFAUT = {
     'direction_gauche_deg': 30,
     'direction_droite_deg': -30,
     'watchdog_ms': 2000,
+    'fourche_filtre_us': 20,
     'sonar_actif': False,
     **ASSERVISSEMENT_DEFAUT,
 }
@@ -153,6 +154,7 @@ class NoeudCommande(Node):
         gauche = profil['direction_gauche_deg']
         droite = profil['direction_droite_deg']
         watchdog = profil['watchdog_ms']
+        fourche_filtre_us = profil['fourche_filtre_us']
         sonar_actif = profil['sonar_actif']
         gains_valides = (
             1 / ECHELLE_PROFIL <= profil['Gain_Ki_Reverse'] <= PROFIL_MAX_TRANSMISSIBLE
@@ -166,7 +168,8 @@ class NoeudCommande(Node):
         if not (gains_valides and re.fullmatch(r'[ -~]{1,16}', nom) and ',' not in nom
                 and 0 <= kp <= 1 and 0.05 <= ti <= 10
                 and -30 <= droite < centre < gauche <= 30
-                and -25 <= offset_avant <= 25 and -25 <= offset_arriere <= 25 and 100 <= watchdog <= 10000):
+                and -25 <= offset_avant <= 25 and -25 <= offset_arriere <= 25
+                and 100 <= watchdog <= 10000 and 1 <= fourche_filtre_us <= 100):
             self.get_logger().info(REPONSES_PROFIL[b'invalide'])
             return False
 
@@ -177,7 +180,7 @@ class NoeudCommande(Node):
         trame = (
             f'p,{self._profil_id},{round(kp * ECHELLE_PROFIL)},{round(ti * ECHELLE_PROFIL)},'
             f'{centre},{offset_avant},{gauche},{droite},{watchdog},{nom},{int(sonar_actif)},'
-            f'{asservissement},{offset_arriere}\r'
+            f'{asservissement},{offset_arriere},{fourche_filtre_us}\r'
         ).encode('ascii')
         erreur = self._ecrire_trame(trame)
         if erreur:

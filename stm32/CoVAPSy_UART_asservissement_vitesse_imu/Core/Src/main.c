@@ -65,6 +65,8 @@
 	.integrale_max_avant = 1.0f, .integrale_max_arriere = 0.30f, \
 	.commande_max_avant = 1.0f, .commande_max_arriere = 0.30f, .frein = -1.0f
 #define SENS_FOND_IMU_MS 250U
+#define FOURCHE_FILTRE_DEFAUT_US 20 // Parasites mesurés à l’arrêt : 3 à 7 µs.
+#define FOURCHE_FILTRE_MAX_US 100
 #define SENS_REPOS_FOURCHE_US 220000U // Horizon de la telemetrie, distinct de la detection d'arret de TIM6.
 #define SENS_FENETRE_DEPART_MS 900U
 #define SENS_ECHANTILLON_MAX_MS 60U
@@ -221,6 +223,7 @@ typedef struct {
 	int32_t gauche;
 	int32_t droite;
 	uint32_t watchdog_ms;
+	int32_t fourche_filtre_us;
 	uint8_t sonar_actif;
 } Profil;
 
@@ -235,6 +238,7 @@ static Profil profil = {
 	.gauche = DIR_GAUCHE - DIR_MILIEU,
 	.droite = DIR_DROITE - DIR_MILIEU,
 	.watchdog_ms = 2000U,
+	.fourche_filtre_us = FOURCHE_FILTRE_DEFAUT_US,
 	.sonar_actif = 0,
 	PROFIL_ASSERVISSEMENT_DEFAUT,
 };
@@ -733,7 +737,7 @@ static uint8_t preparer_vue_ecran(VueEcran vue, char lignes[5][32],
 		snprintf(lignes[1], sizeof lignes[1], "Watchdog: %lu ms", (unsigned long)profil.watchdog_ms);
 		formater_milli(lignes[2], sizeof lignes[2], "Cmd frein: ", lroundf(profil.frein * 1000.0f), "");
 		snprintf(lignes[3], sizeof lignes[3], "Frein min: %u ms", ESC_FREIN_MIN_MS);
-		snprintf(lignes[4], sizeof lignes[4], "Neutre AR: %u ms", ESC_NEUTRE_ARMEMENT_MS);
+		snprintf(lignes[4], sizeof lignes[4], "Filtre fourche: %ldus", (long)profil.fourche_filtre_us);
 		break;
 	case ECRAN_DIRECTION:
 		snprintf(lignes[0], sizeof lignes[0], "Direction");
@@ -824,6 +828,8 @@ int main(void)
   MX_I2C1_Init();
   /* USER CODE BEGIN 2 */
 	HAL_TIM_Base_Start_IT(&htim2);
+	// Mesurer la durée basse avant de retenir un front de la fourche.
+	__HAL_TIM_SET_CAPTUREPOLARITY(&htim2, TIM_CHANNEL_1, TIM_INPUTCHANNELPOLARITY_BOTHEDGE);
 	HAL_TIM_IC_Start_IT(&htim2, TIM_CHANNEL_1);
 	cmd_vitesse_0_1(0);
 	HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_1);
@@ -1190,10 +1196,14 @@ static uint8_t lire_options_profil(char *nom, Profil *candidat)
 	    frein < -PROFIL_MICRO || frein > 0)
 		return 0;
 
-	// Le dernier champ est facultatif pour les anciens bridges à offset commun.
+	// Les champs ajoutés en fin de trame gardent leur défaut avec un ancien bridge.
 	if (*champ != '\0' &&
-	    (!lire_champ_profil(&champ, &candidat->offset_arriere) || *champ != '\0' ||
+	    (!lire_champ_profil(&champ, &candidat->offset_arriere) ||
 	     candidat->offset_arriere < -25 || candidat->offset_arriere > 25))
+		return 0;
+	if (*champ != '\0' &&
+	    (!lire_champ_profil(&champ, &candidat->fourche_filtre_us) || *champ != '\0' ||
+	     candidat->fourche_filtre_us < 1 || candidat->fourche_filtre_us > FOURCHE_FILTRE_MAX_US))
 		return 0;
 
 	candidat->gain_ki_reverse = gain / (float)PROFIL_MICRO;
@@ -1234,6 +1244,7 @@ static void traiter_profil(TrameCommande *trame)
 			.gauche = gauche,
 			.droite = droite,
 			.watchdog_ms = watchdog,
+			.fourche_filtre_us = FOURCHE_FILTRE_DEFAUT_US,
 			PROFIL_ASSERVISSEMENT_DEFAUT,
 		};
 		if (!lire_options_profil(champ, &candidat))
@@ -1334,48 +1345,63 @@ void cmd_vitesse_0_1(float commande_0_1)
 
 void HAL_TIM_IC_CaptureCallback(TIM_HandleTypeDef* htim)
 {
-	static uint32_t mesure_precedente_us=0, mesure_us, indice=0, i;
-	static uint32_t tableau_intervalles_us[16]={};
-	static float coefficient_distance_par_intervalle_us = DISTANCE_1_TOUR_AXE_TRANSMISSION_MM *1000 / 16.0;
-	static uint32_t somme_intervalles_us = 0;
-	uint32_t nb_intervalles=0;
-	//HAL_GPIO_WritePin(LED1_GPIO_Port, LED1_Pin,1);
-	mesure_us = __HAL_TIM_GET_COMPARE(&htim2, TIM_CHANNEL_1); // ou TIM2->CCR1
-	if((mesure_us-mesure_precedente_us) >= 300) //si mesure cohérente (pas un glitch):
-	{
-		front_fourche = 1;
-		uint32_t intervalle = mesure_us - mesure_precedente_us;
-		intervalle_fourche_us = fronts_fourche != 0 && intervalle < SENS_REPOS_FOURCHE_US ? intervalle : 0;
-		dernier_front_fourche_us = mesure_us;
-		++fronts_fourche;
-		if (intervalle > 100000U) //cas d'un nouveau départ
-		{
-			for(indice=0;indice<16;indice++)
-			{
-				tableau_intervalles_us[indice] = 0;
-			}
-			indice=0;
-		}
-		else //cas où on tourne depuis plus d'un intervalle
-		{
-			tableau_intervalles_us[indice] = mesure_us - mesure_precedente_us; //on sauvegarde la nouvelle mesure dans le tableau
-			//On fait une moyenne sur 10 ms au plus ou 16 valeurs.
-			somme_intervalles_us = 0;
-			i= indice;
-			do{
-				if(tableau_intervalles_us[i]==0)
-						break;
-				somme_intervalles_us += tableau_intervalles_us[i];
-				i = (i - 1)%16;
-				nb_intervalles++;
-			}while ((somme_intervalles_us<10000) && (nb_intervalles < 16));
-			indice = (indice+1)%16; // on incrémente l'indice avec retour à 0 pour indice = 16
-			vitesse_mesuree_m_s = coefficient_distance_par_intervalle_us * nb_intervalles / somme_intervalles_us;
-			vitesse_mesuree_mm_s = 1000*vitesse_mesuree_m_s;
-		}
-		mesure_precedente_us = mesure_us;
+	if (htim != &htim2 || htim->Channel != HAL_TIM_ACTIVE_CHANNEL_1)
+		return;
+
+	static uint32_t descendant_us;
+	static uint8_t descendant_en_attente;
+	uint32_t capture_us = __HAL_TIM_GET_COMPARE(htim, TIM_CHANNEL_1);
+	uint8_t niveau_haut = HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_0) == GPIO_PIN_SET;
+
+	// Une capture manquée peut associer le mauvais début à la fin de l’impulsion.
+	if (__HAL_TIM_GET_FLAG(htim, TIM_FLAG_CC1OF)) {
+		__HAL_TIM_CLEAR_FLAG(htim, TIM_FLAG_CC1OF);
+		descendant_en_attente = 0;
+		return;
 	}
-	//HAL_GPIO_WritePin(LED1_GPIO_Port, LED1_Pin,0);
+	if (!niveau_haut) {
+		descendant_us = capture_us;
+		descendant_en_attente = 1;
+		return;
+	}
+	if (!descendant_en_attente)
+		return;
+	descendant_en_attente = 0;
+	// Un parasite bref ne met à jour ni la vitesse ni les compteurs d’arrêt.
+	if (capture_us - descendant_us < (uint32_t)profil.fourche_filtre_us)
+		return;
+
+	// Garder l’horodatage descendant pour mesurer les intervalles comme auparavant.
+	uint32_t intervalle = descendant_us - dernier_front_fourche_us;
+	if (fronts_fourche != 0 && intervalle < 300U)
+		return;
+
+	static uint32_t tableau_intervalles_us[16];
+	static uint32_t indice;
+	front_fourche = 1;
+	intervalle_fourche_us = fronts_fourche != 0 && intervalle < SENS_REPOS_FOURCHE_US ? intervalle : 0;
+	dernier_front_fourche_us = descendant_us;
+	if (fronts_fourche++ == 0 || intervalle > 100000U) {
+		memset(tableau_intervalles_us, 0, sizeof tableau_intervalles_us);
+		indice = 0;
+		return;
+	}
+
+	// Moyenner les derniers intervalles jusqu’à couvrir 10 ms ou 16 mesures.
+	tableau_intervalles_us[indice] = intervalle;
+	uint32_t somme = 0;
+	uint32_t nombre = 0;
+	uint32_t i = indice;
+	do {
+		if (tableau_intervalles_us[i] == 0)
+			break;
+		somme += tableau_intervalles_us[i];
+		i = (i + 15U) % 16U;
+		++nombre;
+	} while (somme < 10000U && nombre < 16U);
+	indice = (indice + 1U) % 16U;
+	vitesse_mesuree_m_s = (DISTANCE_FRONT_MM_US / 1000.0f) * nombre / somme;
+	vitesse_mesuree_mm_s = 1000 * vitesse_mesuree_m_s;
 }
 
 static void piloter_esc(float consigne, float mesure, uint8_t arret_confirme,

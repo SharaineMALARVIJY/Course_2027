@@ -235,6 +235,7 @@ de réception du STM32.
 | `direction_gauche_deg` | +28° | Entier avec `centre < gauche ≤ +30°` |
 | `direction_droite_deg` | −21° | Entier avec `−30° ≤ droite < centre` |
 | `watchdog_ms` | 500 ms | Entier de 100 à 10 000 ms inclus |
+| `fourche_filtre_us` | 20 µs | Durée basse minimale acceptée par la fourche, entier de 1 à 100 µs |
 | `sonar_actif` | `true` | Booléen `true` ou `false` |
 | `Gain_Ki_Reverse` | 2,0 | Multiplicateur du gain intégral arrière, de 0,000001 à 99,999999 |
 | `anticipation_max` | 0,040 | Commande normalisée de 0 à 1, commune aux deux sens |
@@ -255,14 +256,15 @@ Après expiration de la commande, le servo revient au centre configuré à 0°.
 Dans un ancien YAML, `direction_offset_deg` sert de valeur par défaut
 pour chaque offset absent. Un ancien bridge envoie un offset commun que
 le nouveau firmware applique aux deux sens. La nouvelle trame de profil
-ajoute l’offset arrière après le champ de frein et exige un firmware à
-jour avant de lancer le nouveau bridge. La télémétrie UART et le type
+ajoute l’offset arrière et le seuil du filtre de la fourche après le
+champ de frein. Flasher le firmware à jour avant de lancer le nouveau bridge. La télémétrie UART et le type
 de `/stm32` restent identiques.
 
 À l’arrêt, on peut modifier un champ à la demande :
 
 ```sh
 ros2 param set /stm32_uart_bridge kp 0.060
+ros2 param set /stm32_uart_bridge fourche_filtre_us 20
 ros2 param set /stm32_uart_bridge sonar_actif true
 ros2 param set /stm32_uart_bridge sonar_actif false
 ```
@@ -302,7 +304,7 @@ courante. Les boutons servent uniquement à la navigation.
 | Capteurs | Sonar, cap Yaw, vitesse de rotation Gz et accélération longitudinale Ax |
 | Asservissement | État ESC, commande avec sa limite de traction ou la mention `Frein`, écart de vitesse, intégrale avec sa borne |
 | Réglages PI | Kp, Ti avant et arrière sur une seule ligne (`Ti A/R`), maximum et facteur d’anticipation |
-| ESC / Sécurité | Watchdog, commande de frein, durée minimale du freinage et durée du neutre d’armement arrière |
+| ESC / Sécurité | Watchdog, commande de frein, durée minimale du freinage et seuil du filtre de la fourche |
 | Direction | Offsets avant et arrière, butées gauche et droite du profil chargé |
 
 Le `x` à droite de la vitesse correspond toujours à
@@ -360,7 +362,20 @@ nécessaires pour attribuer cette pointe.
 
 ## Signe de la vitesse
 
-La fourche optique fournit la valeur absolue de la vitesse. Au départ,
+La fourche optique fournit la valeur absolue de la vitesse. Le STM32
+valide un front descendant si le niveau bas dure au moins
+`fourche_filtre_us`. Il calcule la vitesse à partir de l’intervalle entre
+les fronts descendants validés. Une impulsion rejetée ne compte ni pour
+la vitesse ni pour la détection d’arrêt.
+
+Le seuil de 20 µs rejette les impulsions de 3 à 7 µs observées à l’arrêt.
+À ce réglage, la lecture est restée continue jusqu’à 4,09 m/s roues
+libres, sans tachymètre de référence. Au sol, le Stop suivi d’un recul
+et la reprise arrière après expiration du watchdog ont été vérifiés à
+±0,25 m/s de consigne. Les 168 trames qui ont suivi l’arrêt final ont
+toutes indiqué 0 m/s.
+
+Au départ,
 le STM32 estime le sens avec une intégration courte de l’accélération
 longitudinale corrigée de son biais et avec la cohérence entre cette
 accélération et les variations des intervalles de la fourche. L’estimation
