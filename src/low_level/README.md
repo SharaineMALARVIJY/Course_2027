@@ -231,9 +231,9 @@ de réception du STM32.
 | `kp` | 0,050 | Décimal de 0 à 1 inclus |
 | `ti` | 0,4 s | Décimal de 0,05 à 10 s inclus |
 | `direction_centre_deg` | 0° | Entier, strictement entre les deux butées |
-| `direction_offset_deg` | −3° | Entier de −25° à +25° inclus |
-| `direction_gauche_deg` | +30° | Entier avec `centre < gauche ≤ +30°` |
-| `direction_droite_deg` | −30° | Entier avec `−30° ≤ droite < centre` |
+| `direction_offset_avant_deg`, `direction_offset_arriere_deg` | −3° / −3° | Deux entiers de −25° à +25° inclus |
+| `direction_gauche_deg` | +28° | Entier avec `centre < gauche ≤ +30°` |
+| `direction_droite_deg` | −21° | Entier avec `−30° ≤ droite < centre` |
 | `watchdog_ms` | 500 ms | Entier de 100 à 10 000 ms inclus |
 | `sonar_actif` | `true` | Booléen `true` ou `false` |
 | `Gain_Ki_Reverse` | 2,0 | Multiplicateur du gain intégral arrière, de 0,000001 à 99,999999 |
@@ -245,10 +245,19 @@ de réception du STM32.
 
 Pour le servo Herkulex, `direction_centre_deg` fixe la position de
 référence entre les butées et la position de retour en l’absence de
-commande active. `direction_offset_deg` corrige l’angle demandé pendant
-qu’une commande est active. Sur Sorbonne1, une consigne active de 0°
-devient −3° avant conversion vers la position du servo. Après expiration
-de la commande, le servo revient au centre configuré à 0°.
+commande active. Pour chaque commande active, le signe de la vitesse
+demandée choisit l’offset. Une vitesse demandée négative utilise
+l’offset arrière. Une vitesse demandée positive ou nulle utilise
+l’offset avant. L’angle corrigé est borné avant la conversion vers le
+servo. Les deux offsets de Sorbonne1 sont initialisés à −3°.
+Après expiration de la commande, le servo revient au centre configuré à 0°.
+
+Dans un ancien YAML, `direction_offset_deg` sert de valeur par défaut
+pour chaque offset absent. Un ancien bridge envoie un offset commun que
+le nouveau firmware applique aux deux sens. La nouvelle trame de profil
+ajoute l’offset arrière après le champ de frein et exige un firmware à
+jour avant de lancer le nouveau bridge. La télémétrie UART et le type
+de `/stm32` restent identiques.
 
 À l’arrêt, on peut modifier un champ à la demande :
 
@@ -294,7 +303,7 @@ courante. Les boutons servent uniquement à la navigation.
 | Asservissement | État ESC, commande avec sa limite de traction ou la mention `Frein`, écart de vitesse, intégrale avec sa borne |
 | Réglages PI | Kp, Ti avant et arrière sur une seule ligne (`Ti A/R`), maximum et facteur d’anticipation |
 | ESC / Sécurité | Watchdog, commande de frein, durée minimale du freinage et durée du neutre d’armement arrière |
-| Direction | Centre, offset et butées du profil chargé |
+| Direction | Offsets avant et arrière, butées gauche et droite du profil chargé |
 
 Le `x` à droite de la vitesse correspond toujours à
 `speed_sign_confirmed=false`. Sur
@@ -315,15 +324,18 @@ cycle supplémentaire de 20 ms sans nouveau front valide.
 - **Avant → arrière**. Le premier signal négatif sert au freinage. Le
   firmware applique le frein pendant au moins 40 ms et le maintient
   jusqu’à l’arrêt confirmé tant que la consigne arrière reste active.
-  Il tient ensuite le neutre 200 ms avant d’engager la marche arrière.
-  Tout nouveau front pendant l’armement impose de confirmer de nouveau
-  l’arrêt au neutre et de recommencer l’armement.
+  Il tient ensuite le neutre 200 ms pour armer la marche arrière.
+  Les nouvelles consignes ne raccourcissent pas cette phase. Tout
+  nouveau front impose de confirmer de nouveau l’arrêt au neutre
+  et de recommencer les 200 ms.
 - **Arrière → avant**. Le firmware coupe la traction et attend l’arrêt
   au neutre avant d’engager la marche avant.
-- Une consigne nulle ou une expiration du watchdog annule la transition
-  et remet l’ESC au neutre. Depuis la marche avant, une consigne nulle
-  laisse la voiture en roue libre. Une consigne de vitesse négative
-  engage le frein du profil, puis peut engager le recul si elle reste active.
+- Une consigne nulle ou une expiration du watchdog coupe la traction.
+  Si l’arrière est armée, le STM32 attend l’arrêt optique au neutre,
+  applique 1 545 µs pendant 40 ms sur Sorbonne1 pour réarmer l’avant,
+  puis retourne à l’état Neutre. La même séquence s’applique si Stop
+  interrompt un freinage déjà émis. Depuis la marche avant, une
+  consigne nulle sans freinage préalable laisse la voiture en roue libre.
 
 Le PI agit sur la vitesse en valeur absolue. L’intégrale est remise à
 zéro en quittant la traction, lors d’un changement d’état et à

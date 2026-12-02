@@ -48,7 +48,8 @@ PROFIL_DEFAUT = {
     'kp': 0.050,
     'ti': 0.4,
     'direction_centre_deg': 0,
-    'direction_offset_deg': -3,
+    'direction_offset_avant_deg': -3,
+    'direction_offset_arriere_deg': -3,
     'direction_gauche_deg': 30,
     'direction_droite_deg': -30,
     'watchdog_ms': 2000,
@@ -93,7 +94,11 @@ class NoeudCommande(Node):
 
         parametres = parameter_dict_from_yaml_file(str(fichier), target_nodes=['stm32_uart_bridge'])
         for nom, defaut in PROFIL_DEFAUT.items():
-            valeur = Parameter.from_parameter_msg(parametres[nom]).value if nom in parametres else defaut
+            champ = parametres.get(nom)
+            # Un ancien YAML peut encore définir un offset commun aux deux sens.
+            if champ is None and nom in ('direction_offset_avant_deg', 'direction_offset_arriere_deg'):
+                champ = parametres.get('direction_offset_deg')
+            valeur = Parameter.from_parameter_msg(champ).value if champ is not None else defaut
             self.declare_parameter(nom, valeur)
         self._profil_id = time.monotonic_ns() % 99999999
         self._profil_en_attente = None
@@ -143,7 +148,8 @@ class NoeudCommande(Node):
         nom = profil['nom_affiche']
         kp, ti = profil['kp'], profil['ti']
         centre = profil['direction_centre_deg']
-        offset = profil['direction_offset_deg']
+        offset_avant = profil['direction_offset_avant_deg']
+        offset_arriere = profil['direction_offset_arriere_deg']
         gauche = profil['direction_gauche_deg']
         droite = profil['direction_droite_deg']
         watchdog = profil['watchdog_ms']
@@ -160,7 +166,7 @@ class NoeudCommande(Node):
         if not (gains_valides and re.fullmatch(r'[ -~]{1,16}', nom) and ',' not in nom
                 and 0 <= kp <= 1 and 0.05 <= ti <= 10
                 and -30 <= droite < centre < gauche <= 30
-                and -25 <= offset <= 25 and 100 <= watchdog <= 10000):
+                and -25 <= offset_avant <= 25 and -25 <= offset_arriere <= 25 and 100 <= watchdog <= 10000):
             self.get_logger().info(REPONSES_PROFIL[b'invalide'])
             return False
 
@@ -170,8 +176,8 @@ class NoeudCommande(Node):
                                   for champ in ASSERVISSEMENT_DEFAUT)
         trame = (
             f'p,{self._profil_id},{round(kp * ECHELLE_PROFIL)},{round(ti * ECHELLE_PROFIL)},'
-            f'{centre},{offset},{gauche},{droite},{watchdog},{nom},{int(sonar_actif)},'
-            f'{asservissement}\r'
+            f'{centre},{offset_avant},{gauche},{droite},{watchdog},{nom},{int(sonar_actif)},'
+            f'{asservissement},{offset_arriere}\r'
         ).encode('ascii')
         erreur = self._ecrire_trame(trame)
         if erreur:

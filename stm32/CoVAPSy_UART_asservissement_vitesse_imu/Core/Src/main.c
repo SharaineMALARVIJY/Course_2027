@@ -58,6 +58,7 @@
 #define ESC_PWM_MAX_US 2000U
 #define ESC_FREIN_MIN_MS 40U
 #define ESC_NEUTRE_ARMEMENT_MS 200U
+#define ESC_REARMEMENT_AVANT_MS 40U
 #define PROFIL_MICRO 1000000
 #define PROFIL_ASSERVISSEMENT_DEFAUT \
 	.gain_ki_reverse = 2.0f, .anticipation_max = 0.04f, .anticipation_facteur = 0.16f, \
@@ -215,7 +216,8 @@ typedef struct {
 	float commande_max_avant, commande_max_arriere;
 	float frein;
 	int32_t centre;
-	int32_t offset;
+	int32_t offset_avant;
+	int32_t offset_arriere;
 	int32_t gauche;
 	int32_t droite;
 	uint32_t watchdog_ms;
@@ -228,7 +230,8 @@ static Profil profil = {
 	.kp = 0.050f,
 	.ti = 0.4f,
 	.centre = 0,
-	.offset = -3,
+	.offset_avant = -3,
+	.offset_arriere = -3,
 	.gauche = DIR_GAUCHE - DIR_MILIEU,
 	.droite = DIR_DROITE - DIR_MILIEU,
 	.watchdog_ms = 2000U,
@@ -284,7 +287,9 @@ typedef enum {
 	ESC_ARMEMENT_ARRIERE,
 	ESC_ARRIERE,
 	ESC_ATTENTE_AVANT,
-	ESC_ATTENTE_ARRIERE
+	ESC_ATTENTE_ARRIERE,
+	ESC_ATTENTE_REARMEMENT,
+	ESC_REARMEMENT_AVANT
 } EtatEsc;
 
 static volatile EtatEsc etat_esc = ESC_NEUTRE;
@@ -645,7 +650,8 @@ static uint8_t preparer_vue_ecran(VueEcran vue, char lignes[5][32],
 	static const char *const noms_esc[] = {
 		[ESC_NEUTRE] = "Neutre", [ESC_AVANT] = "Avant", [ESC_FREIN_AVANT] = "Frein",
 		[ESC_ARMEMENT_ARRIERE] = "Armement AR", [ESC_ARRIERE] = "Arriere",
-		[ESC_ATTENTE_AVANT] = "Attente AV", [ESC_ATTENTE_ARRIERE] = "Attente AR"
+		[ESC_ATTENTE_AVANT] = "Attente AV", [ESC_ATTENTE_ARRIERE] = "Attente AR",
+		[ESC_ATTENTE_REARMEMENT] = "Attente arret", [ESC_REARMEMENT_AVANT] = "Rearmer AV"
 	};
 	// Figé pour toutes les bandes d’un même rafraîchissement.
 	memset(lignes, 0, 5 * sizeof lignes[0]);
@@ -731,8 +737,8 @@ static uint8_t preparer_vue_ecran(VueEcran vue, char lignes[5][32],
 		break;
 	case ECRAN_DIRECTION:
 		snprintf(lignes[0], sizeof lignes[0], "Direction");
-		snprintf(lignes[1], sizeof lignes[1], "Centre : %ld deg", (long)profil.centre);
-		snprintf(lignes[2], sizeof lignes[2], "Offset : %ld deg", (long)profil.offset);
+		snprintf(lignes[1], sizeof lignes[1], "Offset AV: %ld deg", (long)profil.offset_avant);
+		snprintf(lignes[2], sizeof lignes[2], "Offset AR: %ld deg", (long)profil.offset_arriere);
 		snprintf(lignes[3], sizeof lignes[3], "Gauche : %ld deg", (long)profil.gauche);
 		snprintf(lignes[4], sizeof lignes[4], "Droite : %ld deg", (long)profil.droite);
 		break;
@@ -1120,7 +1126,7 @@ static int32_t lire_chiffres(const uint8_t *octets, uint8_t longueur)
 	return valeur;
 }
 
-// p,id,kp (millionièmes),ti (microsecondes),centre,offset,gauche,droite,watchdog (ms),nom
+// p,id,kp (millionièmes),ti (microsecondes),centre,offset_avant,gauche,droite,watchdog (ms),nom
 static uint8_t lire_champ_profil(char **champ, int32_t *valeur)
 {
 	char *debut = *champ;
@@ -1176,12 +1182,18 @@ static uint8_t lire_options_profil(char *nom, Profil *candidat)
 	    !lire_champ_profil(&champ, &anticipation_facteur) ||
 	    !lire_champ_profil(&champ, &integrale_av) || !lire_champ_profil(&champ, &integrale_ar) ||
 	    !lire_champ_profil(&champ, &commande_av) || !lire_champ_profil(&champ, &commande_ar) ||
-	    !lire_champ_profil(&champ, &frein) || *champ != '\0')
+	    !lire_champ_profil(&champ, &frein))
 		return 0;
 	if (gain <= 0 || anticipation_facteur < 0 || anticipation_max < 0 || anticipation_max > PROFIL_MICRO ||
 	    integrale_av < 0 || integrale_av > PROFIL_MICRO || integrale_ar < 0 || integrale_ar > PROFIL_MICRO ||
 	    commande_av < 0 || commande_av > PROFIL_MICRO || commande_ar < 0 || commande_ar > PROFIL_MICRO ||
 	    frein < -PROFIL_MICRO || frein > 0)
+		return 0;
+
+	// Le dernier champ est facultatif pour les anciens bridges à offset commun.
+	if (*champ != '\0' &&
+	    (!lire_champ_profil(&champ, &candidat->offset_arriere) || *champ != '\0' ||
+	     candidat->offset_arriere < -25 || candidat->offset_arriere > 25))
 		return 0;
 
 	candidat->gain_ki_reverse = gain / (float)PROFIL_MICRO;
@@ -1212,12 +1224,13 @@ static void traiter_profil(TrameCommande *trame)
 	    lire_champ_profil(&champ, &centre) && lire_champ_profil(&champ, &offset) &&
 	    lire_champ_profil(&champ, &gauche) && lire_champ_profil(&champ, &droite) &&
 	    lire_champ_profil(&champ, &watchdog) &&
-	    ti > 0 && watchdog >= 0) {
+	    ti > 0 && watchdog >= 0 && offset >= -25 && offset <= 25) {
 		Profil candidat = {
 			.kp = kp / 1000000.0f,
 			.ti = ti / 1000000.0f,
 			.centre = centre,
-			.offset = offset,
+			.offset_avant = offset,
+			.offset_arriere = offset,
 			.gauche = gauche,
 			.droite = droite,
 			.watchdog_ms = watchdog,
@@ -1371,63 +1384,80 @@ static void piloter_esc(float consigne, float mesure, uint8_t arret_confirme,
 	static EtatEsc etat = ESC_NEUTRE;
 	static uint32_t debut_etat;
 	static float erreur_precedente;
+	// Un PWM négatif déjà émis peut avoir préparé le recul dans l’ESC.
+	static uint8_t recul_a_desarmer;
 	EtatEsc suivant = etat;
 	float sortie = 0.0f;
 
-	if (consigne == 0.0f) {
-		suivant = ESC_NEUTRE;
-	} else {
-		switch (etat) {
-		case ESC_NEUTRE:
-			if (consigne > 0.0f)
-				suivant = arret_confirme ? ESC_AVANT : ESC_ATTENTE_AVANT;
-			else if (sens_traction < 0)
-				suivant = ESC_ARRIERE;
+	switch (etat) {
+	case ESC_NEUTRE:
+		if (consigne > 0.0f)
+			suivant = arret_confirme ? ESC_AVANT : ESC_ATTENTE_AVANT;
+		else if (consigne < 0.0f)
+			suivant = ESC_FREIN_AVANT;
+		break;
+	case ESC_AVANT:
+		if (consigne < 0.0f)
+			suivant = recul_a_desarmer ? ESC_ATTENTE_ARRIERE : ESC_FREIN_AVANT;
+		else if (consigne == 0.0f)
+			suivant = recul_a_desarmer ? ESC_ATTENTE_REARMEMENT : ESC_NEUTRE;
+		break;
+	case ESC_FREIN_AVANT:
+		// Une impulsion déjà émise peut avoir armé le variateur, même si Stop
+		// ou le watchdog interrompent le freinage avant les 40 ms.
+		if (consigne >= 0.0f) {
+			if (recul_a_desarmer)
+				suivant = arret_confirme ? ESC_ARMEMENT_ARRIERE : ESC_ATTENTE_ARRIERE;
 			else
-				suivant = ESC_FREIN_AVANT;
-			break;
-		case ESC_AVANT:
-			if (consigne < 0.0f)
-				suivant = ESC_FREIN_AVANT;
-			break;
-		// Premier signal négatif de la séquence de freinage puis recul.
-		case ESC_FREIN_AVANT:
-			if (consigne > 0.0f)
-				suivant = ESC_ATTENTE_AVANT;
-			else if (arret_confirme && maintenant - debut_etat >= ESC_FREIN_MIN_MS)
-				suivant = ESC_ARMEMENT_ARRIERE;
-			break;
-		// Le deuxième signal négatif exige un arrêt confirmé et 200 ms au neutre.
-		case ESC_ARMEMENT_ARRIERE:
-			if (consigne > 0.0f)
-				suivant = ESC_ATTENTE_AVANT;
-			else if (!arret_confirme)
-				suivant = ESC_ATTENTE_ARRIERE;
-			else if (maintenant - debut_etat >= ESC_NEUTRE_ARMEMENT_MS)
-				suivant = ESC_ARRIERE;
-			break;
-		case ESC_ARRIERE:
-			if (consigne > 0.0f)
-				suivant = ESC_ATTENTE_AVANT;
-			break;
-		case ESC_ATTENTE_AVANT:
-			if (consigne < 0.0f)
-				suivant = sens_traction < 0 ? ESC_ARRIERE : ESC_FREIN_AVANT;
-			else if (arret_confirme)
-				suivant = ESC_AVANT;
-			break;
-		case ESC_ATTENTE_ARRIERE:
-			// Un front pendant l’armement impose un nouvel arrêt confirmé au neutre.
-			if (consigne > 0.0f)
-				suivant = ESC_ATTENTE_AVANT;
-			else if (arret_confirme)
-				suivant = ESC_ARMEMENT_ARRIERE;
-			break;
+				suivant = consigne > 0.0f ? ESC_ATTENTE_AVANT : ESC_NEUTRE;
+		} else if (arret_confirme && maintenant - debut_etat >= ESC_FREIN_MIN_MS) {
+			suivant = ESC_ARMEMENT_ARRIERE;
 		}
+		break;
+	case ESC_ARMEMENT_ARRIERE:
+		// Le neutre reste continu malgré de nouvelles consignes. Un front
+		// impose un nouvel arrêt confirmé avant de reprendre les 200 ms.
+		if (!arret_confirme)
+			suivant = ESC_ATTENTE_ARRIERE;
+		else if (maintenant - debut_etat >= ESC_NEUTRE_ARMEMENT_MS)
+			suivant = ESC_ARRIERE;
+		break;
+	case ESC_ARRIERE:
+		if (consigne == 0.0f)
+			suivant = ESC_ATTENTE_REARMEMENT;
+		else if (consigne > 0.0f)
+			suivant = arret_confirme ? ESC_AVANT : ESC_ATTENTE_AVANT;
+		break;
+	case ESC_ATTENTE_AVANT:
+		if (consigne <= 0.0f) {
+			if (recul_a_desarmer)
+				suivant = consigne < 0.0f ? ESC_ARRIERE : ESC_ATTENTE_REARMEMENT;
+			else
+				suivant = consigne < 0.0f ? ESC_FREIN_AVANT : ESC_NEUTRE;
+		} else if (arret_confirme) {
+			suivant = ESC_AVANT;
+		}
+		break;
+	case ESC_ATTENTE_ARRIERE:
+		if (arret_confirme)
+			suivant = ESC_ARMEMENT_ARRIERE;
+		break;
+	case ESC_ATTENTE_REARMEMENT:
+		// Attendre l’arrêt optique avant d’envoyer une impulsion dans l’autre sens.
+		if (repos_fourche)
+			suivant = ESC_REARMEMENT_AVANT;
+		break;
+	case ESC_REARMEMENT_AVANT:
+		if (maintenant - debut_etat >= ESC_REARMEMENT_AVANT_MS) {
+			recul_a_desarmer = 0;
+			sens_traction = 1;
+			suivant = ESC_NEUTRE;
+		}
+		break;
 	}
 
 	// Le freinage et le neutre ne reprennent aucune mémoire du PI précédent.
-	if (suivant != etat || reinitialiser_pi) {
+	if (suivant != etat || consigne == 0.0f || reinitialiser_pi) {
 		integrale_pi = 0.0f;
 		erreur_precedente = 0.0f;
 		reinitialiser_pi = 0;
@@ -1438,14 +1468,18 @@ static void piloter_esc(float consigne, float mesure, uint8_t arret_confirme,
 	}
 
 	transition_sens_esc = etat == ESC_FREIN_AVANT || etat == ESC_ARMEMENT_ARRIERE ||
-	                      etat == ESC_ATTENTE_AVANT || etat == ESC_ATTENTE_ARRIERE;
+	                      etat == ESC_ATTENTE_AVANT || etat == ESC_ATTENTE_ARRIERE ||
+	                      etat == ESC_ATTENTE_REARMEMENT || etat == ESC_REARMEMENT_AVANT;
 	// Garder le sens précédent à travers un zéro transitoire pendant l’inversion.
 	if (!transition_sens_esc && repos_fourche)
 		sens_repli_esc = 0;
 	if (etat == ESC_FREIN_AVANT) {
 		// Échelle dédiée : -1 reproduit le frein historique à 1000 µs.
 		sortie = profil.frein;
-	} else if (etat == ESC_AVANT || etat == ESC_ARRIERE) {
+		if (sortie < 0.0f)
+			recul_a_desarmer = 1;
+	} else if ((etat == ESC_AVANT && consigne > 0.0f) ||
+	           (etat == ESC_ARRIERE && consigne < 0.0f)) {
 		float borne = etat == ESC_ARRIERE ? profil.commande_max_arriere : profil.commande_max_avant;
 		float borne_i = etat == ESC_ARRIERE ? profil.integrale_max_arriere : profil.integrale_max_avant;
 		float cible = fabsf(consigne);
@@ -1476,6 +1510,7 @@ static void piloter_esc(float consigne, float mesure, uint8_t arret_confirme,
 			}
 			sens_traction = sens_engage;
 			sens_repli_esc = sens_traction;
+			recul_a_desarmer = sens_engage < 0;
 		}
 		if (etat == ESC_ARRIERE)
 			sortie = -sortie;
@@ -1485,6 +1520,8 @@ static void piloter_esc(float consigne, float mesure, uint8_t arret_confirme,
 	commande = sortie;
 	if (etat == ESC_FREIN_AVANT)
 		__HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, (uint32_t)(VAR_0 + sortie * (VAR_0 - ESC_PWM_MIN_US)));
+	else if (etat == ESC_REARMEMENT_AVANT)
+		__HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, VAR_MIN_AV);
 	else
 		cmd_vitesse_0_1(sortie);
 }
@@ -1532,9 +1569,10 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef* htim)
 			AX12_SetGoal(direction_deg);
 	}
 	if (DIR_TYPE == 'H') {
-		// L’offset corrige les consignes actives. Au repos, le servo revient au centre.
+		// Choisir l’offset selon le sens demandé, même pendant une transition ESC.
+		// Une consigne active nulle utilise l’offset avant. Le watchdog ramène au centre.
 		if (commande_active)
-			direction_deg += profil.offset;
+			direction_deg += vitesse_consigne_mm_s < 0 ? profil.offset_arriere : profil.offset_avant;
 		if (direction_deg < -ANGLE_MAX) direction_deg = -ANGLE_MAX;
 		if (direction_deg > ANGLE_MAX) direction_deg = ANGLE_MAX;
 
