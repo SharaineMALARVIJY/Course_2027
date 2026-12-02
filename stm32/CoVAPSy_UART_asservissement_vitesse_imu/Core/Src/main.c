@@ -460,6 +460,7 @@ static int8_t actualiser_sens(EstimationSens *estimation, uint32_t maintenant,
 {
 	uint32_t intervalle = maintenant - estimation->dernier_echantillon;
 	estimation->dernier_echantillon = maintenant;
+	// Le compteur permet de voir un arrêt même si la fourche repart entre deux lectures IMU.
 	if (arrets != estimation->arrets_observes) {
 		estimation->arrets_observes = arrets;
 		estimation->sens = 0;
@@ -483,6 +484,7 @@ static int8_t actualiser_sens(EstimationSens *estimation, uint32_t maintenant,
 		return 0;
 	}
 	uint32_t duree_phase = maintenant - estimation->debut_phase;
+	// Passé le départ, une accélération peut provenir du freinage ou d’un changement d’allure.
 	if (roule && duree_phase >= SENS_FENETRE_DEPART_MS)
 		return 0;
 

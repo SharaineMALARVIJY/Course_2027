@@ -351,7 +351,8 @@ par la fourche.
 Sur la page principale, un `x` à droite de la vitesse indique que
 le signe IMU est indéterminé, y compris lorsque le repli ESC
 fournit le signe publié. La trame UART et le message ROS conservent
-leurs champs existants. L’origine du signe est visible sur l’écran.
+leurs champs existants. Le `x` couvre les deux cas, repli ESC
+et magnitude seule.
 
 Au banc, les poussées manuelles ont confirmé les deux signes. L’essai
 final au sol à ±0,250 m/s a confirmé le passage par zéro avant chaque
