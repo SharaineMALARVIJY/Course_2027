@@ -621,6 +621,7 @@ static void formater_milli(char *texte, size_t taille, const char *label,
 	         (unsigned int)(absolu / 1000), (unsigned int)(absolu % 1000), *unite ? " " : "", unite);
 }
 
+// Ordre de défilement Haut/Bas. ECRAN_NOMBRE_VUES ferme la boucle.
 typedef enum {
 	ECRAN_PRINCIPAL,
 	ECRAN_CAPTEURS,
@@ -628,15 +629,13 @@ typedef enum {
 	ECRAN_REGLAGES_PI,
 	ECRAN_SECURITE,
 	ECRAN_DIRECTION,
-	ECRAN_DIAGNOSTIC_VITESSE,
 	ECRAN_NOMBRE_VUES
 } VueEcran;
 
 typedef struct {
 	int32_t vitesse, magnitude;
 	uint32_t distance_mm;
-	uint8_t signe_confirme, distance_valide, arret_fourche;
-	const char *source_signe;
+	uint8_t signe_confirme, distance_valide;
 } TelemetrieEcran;
 
 static uint8_t preparer_vue_ecran(VueEcran vue, char lignes[5][32],
@@ -736,12 +735,6 @@ static uint8_t preparer_vue_ecran(VueEcran vue, char lignes[5][32],
 		snprintf(lignes[2], sizeof lignes[2], "Offset : %ld deg", (long)profil.offset);
 		snprintf(lignes[3], sizeof lignes[3], "Gauche : %ld deg", (long)profil.gauche);
 		snprintf(lignes[4], sizeof lignes[4], "Droite : %ld deg", (long)profil.droite);
-		break;
-	case ECRAN_DIAGNOSTIC_VITESSE:
-		snprintf(lignes[0], sizeof lignes[0], "Diag. vitesse");
-		formater_milli(lignes[1], sizeof lignes[1], "Fourche : ", mesure->magnitude, "m/s");
-		snprintf(lignes[2], sizeof lignes[2], "Signe : %s", mesure->source_signe);
-		snprintf(lignes[3], sizeof lignes[3], "Arret : %s", mesure->arret_fourche ? "oui" : "non");
 		break;
 	case ECRAN_NOMBRE_VUES:
 		break;
@@ -890,7 +883,7 @@ int main(void)
   uint32_t dernier_affichage = debut - ECRAN_PERIODE_MS;
   MesureImu imu = {.qw = IMU_QUATERNION_ECHELLE};
   uint8_t imu_valide = 0;
-  TelemetrieEcran telemetrie = {.signe_confirme = 1, .arret_fourche = 1, .source_signe = "-"};
+  TelemetrieEcran telemetrie = {.signe_confirme = 1};
   EstimationSens estimation = {.debut_phase = debut, .dernier_echantillon = debut};
   char lignes_ecran[5][32];
   uint8_t page_ecran = 0;
@@ -954,8 +947,6 @@ int main(void)
 				// Un zéro faute de paire fraîche n’équivaut pas à un arrêt confirmé.
 				.signe_confirme = arret_fourche || (roule && sens != 0),
 				.distance_valide = profil.sonar_actif && sonar_etat == SONAR_VALIDE,
-				.arret_fourche = arret_fourche,
-				.source_signe = arret_fourche ? "-" : !roule ? "?" : sens != 0 ? "IMU" : sens_esc != 0 ? "ESC" : "?"
 			};
 			// L’IRQ possède ce tampon jusqu’à la fin du TX. Une nouvelle trame
 			// ne peut l’écraser qu’après la fin ou l’abandon du transfert précédent.

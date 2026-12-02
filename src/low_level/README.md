@@ -295,7 +295,6 @@ courante. Les boutons servent uniquement à la navigation.
 | Réglages PI | Kp, Ti avant et arrière sur une seule ligne (`Ti A/R`), maximum et facteur d’anticipation |
 | ESC / Sécurité | Watchdog, commande de frein, durée minimale du freinage et durée du neutre d’armement arrière |
 | Direction | Centre, offset et butées du profil chargé |
-| Diagnostic vitesse (temporaire) | Magnitude de la fourche, source du signe et arrêt confirmé |
 
 Le `x` à droite de la vitesse correspond toujours à
 `speed_sign_confirmed=false`. Sur
