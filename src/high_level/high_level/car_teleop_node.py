@@ -2,17 +2,26 @@
 
 import math
 import sys
+import threading
+import time
 
 from ackermann_msgs.msg import AckermannDrive
 import click
+from low_level.msg import Stm32Telemetry
 import rclpy
+from rclpy.clock import Clock, ClockType
 from rclpy.duration import Duration
+from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
 from rclpy.signals import SignalHandlerOptions
 
 
 AJUSTEMENT_VITESSE = 0.05
 AJUSTEMENT_DIRECTION = 0.5
+PERIODE_COMMANDE_S = 0.05
+FRAICHEUR_VITESSE_S = 0.15
+SEUIL_FREIN_M_S = 0.035
+CONSIGNE_FREIN_M_S = -0.01
 
 FLECHES = {
     '\x1b[A': (1, 0), '\x1bOA': (1, 0),
@@ -31,20 +40,76 @@ class CarTeleopNode(Node):
         self.pas_vitesse = self.declare_parameter('linear_speed_increment', 0.5).value
         self.pas_direction = self.declare_parameter('steering_angle_increment_deg', 20.0).value
         self.commandes = self.create_publisher(AckermannDrive, topic, 1)
+        self.create_subscription(Stm32Telemetry, '/stm32', self.actualiser_vitesse, 1)
         self.vitesse = 0.0
         self.direction = 0.0
+        self.vitesse_mesuree = 0.0
+        self.derniere_mesure = None
+        self.commande_definie = False
+        self.freine = False
+        self.verrou = threading.Lock()
+        self.timer = self.create_timer(
+            PERIODE_COMMANDE_S, self.republier, clock=Clock(clock_type=ClockType.STEADY_TIME),
+        )
 
-    def publier(self):
+    def publier(self, vitesse, direction):
         self.commandes.publish(AckermannDrive(
-            speed=self.vitesse,
-            steering_angle=math.radians(self.direction),
+            speed=vitesse,
+            steering_angle=math.radians(direction),
         ))
+
+    def afficher_commande(self):
         click.echo(f'Vitesse {self.vitesse:+.3f} m/s | Direction {self.direction:+.2f}°')
 
+    def remettre_au_neutre(self):
+        # Appelé sous le verrou pour qu’aucune consigne de traction ne suive le neutre.
+        self.freine = False
+        self.commande_definie = True
+        self.vitesse = self.direction = 0.0
+        self.publier(0.0, 0.0)
+
+    def mesure_recente(self):
+        return (self.derniere_mesure is not None
+                and time.monotonic() - self.derniere_mesure < FRAICHEUR_VITESSE_S)
+
+    def actualiser_vitesse(self, message):
+        with self.verrou:
+            self.vitesse_mesuree = message.speed_m_s
+            self.derniere_mesure = time.monotonic()
+            if self.freine and (not math.isfinite(self.vitesse_mesuree)
+                                or self.vitesse_mesuree <= SEUIL_FREIN_M_S):
+                self.remettre_au_neutre()
+
+    def republier(self):
+        with self.verrou:
+            if self.freine:
+                if not self.mesure_recente():
+                    self.remettre_au_neutre()
+            elif self.commande_definie:
+                self.publier(self.vitesse, self.direction)
+
     def arreter(self):
-        self.vitesse = 0.0
-        self.direction = 0.0
-        self.publier()
+        with self.verrou:
+            self.remettre_au_neutre()
+        self.afficher_commande()
+
+    def freiner(self):
+        with self.verrou:
+            if (self.vitesse > 0 and self.mesure_recente()
+                    and math.isfinite(self.vitesse_mesuree)
+                    and self.vitesse_mesuree > SEUIL_FREIN_M_S):
+                # Une seule demande négative. Le timer ne la rafraîchit jamais.
+                self.publier(CONSIGNE_FREIN_M_S, self.direction)
+                self.vitesse = self.direction = 0.0
+                self.freine = True
+                frein_lance = True
+            else:
+                self.remettre_au_neutre()
+                frein_lance = False
+        if frein_lance:
+            click.echo('Freinage demandé ; reprise au neutre dès que la vitesse est faible.')
+        else:
+            self.afficher_commande()
 
     def afficher_pas(self):
         click.echo(f'Pas vitesse {self.pas_vitesse:g} m/s | Pas direction {self.pas_direction:g}°')
@@ -52,27 +117,35 @@ class CarTeleopNode(Node):
     def lire_clavier(self):
         click.echo(f'Téléopération clavier sur {self.commandes.topic_name}')
         self.afficher_pas()
-        click.echo('↑/↓ Vitesse   ←/→ Direction   s Stop   q Quitter')
-        click.echo('w/x Pas vitesse +/−   e/c Pas direction +/−')
+        click.echo('↑/↓ Vitesse   ←/→ Direction   a/s Stop   q Frein   r Inverser   Ctrl+C Quitter')
+        click.echo('u/i Pas vitesse +/−   j/k Pas direction +/−')
 
-        # getchar restaure le terminal avant chaque mise à jour affichée par echo.
+        # L’exécuteur ROS tourne en arrière-plan. Seul le clavier écrit dans le terminal.
         while rclpy.ok():
             touche = click.getchar()
-            if touche == 'q':
+            if not touche:
                 break
-            if touche == 's':
+            if touche in ('a', 's'):
                 self.arreter()
-            elif touche in FLECHES:
-                vitesse, direction = FLECHES[touche]
-                self.vitesse = round(self.vitesse + vitesse * self.pas_vitesse, 10)
-                self.direction = round(self.direction + direction * self.pas_direction, 10)
-                self.publier()
-            elif touche in ('w', 'x'):
-                delta = AJUSTEMENT_VITESSE if touche == 'w' else -AJUSTEMENT_VITESSE
+            elif touche == 'q':
+                self.freiner()
+            elif touche == 'r' or touche in FLECHES:
+                with self.verrou:
+                    self.freine = False
+                    self.commande_definie = True
+                    if touche == 'r':
+                        self.vitesse = -self.vitesse
+                    else:
+                        vitesse, direction = FLECHES[touche]
+                        self.vitesse = round(self.vitesse + vitesse * self.pas_vitesse, 10)
+                        self.direction = round(self.direction + direction * self.pas_direction, 10)
+                self.afficher_commande()
+            elif touche in ('u', 'i'):
+                delta = AJUSTEMENT_VITESSE if touche == 'u' else -AJUSTEMENT_VITESSE
                 self.pas_vitesse = max(AJUSTEMENT_VITESSE, round(self.pas_vitesse + delta, 10))
                 self.afficher_pas()
-            elif touche in ('e', 'c'):
-                delta = AJUSTEMENT_DIRECTION if touche == 'e' else -AJUSTEMENT_DIRECTION
+            elif touche in ('j', 'k'):
+                delta = AJUSTEMENT_DIRECTION if touche == 'j' else -AJUSTEMENT_DIRECTION
                 self.pas_direction = max(AJUSTEMENT_DIRECTION, round(self.pas_direction + delta, 10))
                 self.afficher_pas()
 
@@ -91,12 +164,18 @@ def main(args=None):
                 and math.isfinite(noeud.pas_direction) and noeud.pas_direction >= AJUSTEMENT_DIRECTION):
             click.echo('Pas minimums : 0,05 m/s et 0,5°. Les pas doivent être finis.', err=True)
             return 2
+        executeur = SingleThreadedExecutor()
+        executeur.add_node(noeud)
+        lecture_ros = threading.Thread(target=executeur.spin, name='teleop-ros')
+        lecture_ros.start()
         try:
             noeud.lire_clavier()
         except (KeyboardInterrupt, EOFError, click.Abort):
             click.echo('Arrêt demandé.')
         finally:
             noeud.arreter()
+            executeur.shutdown()
+            lecture_ros.join()
             noeud.commandes.wait_for_all_acked(Duration(seconds=0.2))
     finally:
         if noeud is not None:

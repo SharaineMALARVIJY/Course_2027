@@ -40,16 +40,25 @@ est installé et que les deux nœuds partagent le même domaine ROS.
 | --- | --- |
 | ↑ / ↓ | Ajouter ou soustraire l’incrément de vitesse |
 | ← / → | Ajouter ou soustraire l’incrément de direction |
-| `w` / `x` | Augmenter ou diminuer le pas de vitesse de 0,05 m/s |
-| `e` / `c` | Augmenter ou diminuer le pas de direction de 0,5° |
-| `s` | Envoyer zéro en vitesse et en direction |
-| `q` ou Ctrl+C | Envoyer le neutre puis quitter |
+| `u` / `i` | Augmenter ou diminuer le pas de vitesse de 0,05 m/s |
+| `j` / `k` | Augmenter ou diminuer le pas de direction de 0,5° |
+| `a` ou `s` | Mettre au neutre et recentrer la direction |
+| `q` | Demander le freinage en marche avant, sinon mettre au neutre |
+| `r` | Inverser le signe de la consigne de vitesse |
+| Ctrl+C | Envoyer le neutre puis quitter |
 
-Les flèches et `s` envoient une commande. Les touches de réglage des pas
-modifient seulement l’incrément utilisé par les prochaines flèches.
-Avec Sorbonne1, le watchdog remet l’ESC au neutre après 500 ms sans
-commande valide. Une nouvelle flèche republie la vitesse et la
-direction mémorisées. Utiliser `s` pour remettre ces deux valeurs à zéro.
+Après une première commande, le nœud répète la consigne ordinaire à
+20 Hz. Les touches de réglage des pas changent seulement l’incrément
+utilisé par les prochaines flèches. Si ce flux s’interrompt, le watchdog
+Sorbonne1 met l’ESC au neutre après 500 ms sans commande valide.
+
+Si la téléopération commande l’avant et que `/stm32` rapporte une
+vitesse supérieure à 0,035 m/s, `q` envoie une seule consigne de
+−0,01 m/s, puis suspend la répétition. Le nœud envoie le neutre dès que
+la vitesse mesurée atteint le seuil ou que la télémétrie manque depuis
+150 ms. Une autre commande de conduite annule cette séquence.
+Avec le firmware actuel, le risque de recul subsiste si le neutre
+arrive trop tard.
 
 La consigne de direction est affichée et réglée en degrés. Le nœud
 la convertit en radians au moment de publier le message `AckermannDrive`.
