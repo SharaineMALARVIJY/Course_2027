@@ -21,7 +21,7 @@ TELEMETRIE_MAX_OCTETS = 128
 CHAMPS_UART = (
     'speed_mm_s', 'battery_mv', 'qx', 'qy', 'qz', 'qw',
     'gyro_brut', 'accel_x_brut', 'accel_y_brut', 'imu_valid',
-    'range_mm', 'range_valid',
+    'range_mm', 'range_valid', 'speed_valid',
 )
 LECTURE_MAX_OCTETS = 512
 GYRO_RAD_S_PAR_POINT = math.pi / (180.0 * 16.0)
@@ -30,6 +30,19 @@ PUBLICATION_HZ_MAX = 40
 ATTENTE_TRAME_S = 0.004
 PROFIL_ATTENTE_S = 1.0
 PROFIL_DEMARRAGE_S = 5.0
+ECHELLE_PROFIL = 1_000_000
+# Le récepteur accepte jusqu'à huit chiffres décimaux par champ numérique.
+PROFIL_MAX_TRANSMISSIBLE = 99_999_999 / ECHELLE_PROFIL
+ASSERVISSEMENT_DEFAUT = {
+    'Gain_Ki_Reverse': 2.0,
+    'anticipation_max': 0.04,
+    'anticipation_facteur': 0.16,
+    'integrale_max_avant': 1.0,
+    'integrale_max_arriere': 0.30,
+    'commande_max_avant': 1.0,
+    'commande_max_arriere': 0.30,
+    'frein': -1.0,
+}
 PROFIL_DEFAUT = {
     'nom_affiche': '--CoVAPSy 2026--',
     'kp': 0.050,
@@ -40,6 +53,7 @@ PROFIL_DEFAUT = {
     'direction_droite_deg': -30,
     'watchdog_ms': 2000,
     'sonar_actif': False,
+    **ASSERVISSEMENT_DEFAUT,
 }
 REPONSES_PROFIL = {
     b'ok': 'Profil STM32 appliqué',
@@ -122,6 +136,10 @@ class NoeudCommande(Node):
 
     def _envoyer_profil(self, profil):
         """Valider et envoyer le profil dans une seule trame."""
+        if any(type(profil[nom]) is not type(defaut) for nom, defaut in PROFIL_DEFAUT.items()):
+            self.get_logger().info(REPONSES_PROFIL[b'invalide'])
+            return False
+
         nom = profil['nom_affiche']
         kp, ti = profil['kp'], profil['ti']
         centre = profil['direction_centre_deg']
@@ -130,8 +148,16 @@ class NoeudCommande(Node):
         droite = profil['direction_droite_deg']
         watchdog = profil['watchdog_ms']
         sonar_actif = profil['sonar_actif']
-        if not (re.fullmatch(r'[ -~]{1,16}', nom) and ',' not in nom
-                and type(sonar_actif) is bool
+        gains_valides = (
+            1 / ECHELLE_PROFIL <= profil['Gain_Ki_Reverse'] <= PROFIL_MAX_TRANSMISSIBLE
+            and 0 <= profil['anticipation_facteur'] <= PROFIL_MAX_TRANSMISSIBLE
+            and all(0 <= profil[champ] <= 1 for champ in (
+                'anticipation_max', 'integrale_max_avant', 'integrale_max_arriere',
+                'commande_max_avant', 'commande_max_arriere',
+            ))
+            and -1 <= profil['frein'] <= 0
+        )
+        if not (gains_valides and re.fullmatch(r'[ -~]{1,16}', nom) and ',' not in nom
                 and 0 <= kp <= 1 and 0.05 <= ti <= 10
                 and -30 <= droite < centre < gauche <= 30
                 and -25 <= offset <= 25 and 100 <= watchdog <= 10000):
@@ -140,9 +166,12 @@ class NoeudCommande(Node):
 
         self._profil_id = self._profil_id % 99999999 + 1
         self._profil_resultat = None
+        asservissement = ','.join(str(round(profil[champ] * ECHELLE_PROFIL))
+                                  for champ in ASSERVISSEMENT_DEFAUT)
         trame = (
-            f'p,{self._profil_id},{round(kp * 1_000_000)},{round(ti * 1_000_000)},'
-            f'{centre},{offset},{gauche},{droite},{watchdog},{nom},{int(sonar_actif)}\r'
+            f'p,{self._profil_id},{round(kp * ECHELLE_PROFIL)},{round(ti * ECHELLE_PROFIL)},'
+            f'{centre},{offset},{gauche},{droite},{watchdog},{nom},{int(sonar_actif)},'
+            f'{asservissement}\r'
         ).encode('ascii')
         erreur = self._ecrire_trame(trame)
         if erreur:
@@ -270,7 +299,7 @@ class NoeudCommande(Node):
             return
 
         if not (0 <= mesures['battery_mv'] <= 0xFFFFFFFF
-                and mesures['imu_valid'] in (0, 1) and mesures['range_valid'] in (0, 1)):
+                and all(mesures[champ] in (0, 1) for champ in ('imu_valid', 'range_valid', 'speed_valid'))):
             return
         # Une trame complète valide le dialogue UART même si son bloc IMU est invalide.
         self._telemetrie_recue = True
@@ -287,6 +316,7 @@ class NoeudCommande(Node):
         msg.header.stamp = stamp
         msg.header.frame_id = 'base_link'
         msg.speed_m_s = mesures['speed_mm_s'] / 1000.0
+        msg.speed_valid = bool(mesures['speed_valid'])
         msg.battery_mv = mesures['battery_mv']
         x, y, z, w = (mesures[axe] for axe in ('qx', 'qy', 'qz', 'qw'))
         # La norme calculée dans l’échelle Q14 annule directement le facteur 2^14.

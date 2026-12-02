@@ -178,7 +178,7 @@ du timer.
 La télémétrie UART utilise des entiers séparés par des virgules.
 
 ```text
-t,vitesse_mm_s,batterie_mv,qx_q14,qy_q14,qz_q14,qw_q14,gyro_z_brut,ax_brut,ay_brut,imu_valide,distance_mm,distance_valide\r\n
+t,vitesse_mm_s,batterie_mv,qx_q14,qy_q14,qz_q14,qw_q14,gyro_z_brut,ax_brut,ay_brut,imu_valide,distance_mm,distance_valide,vitesse_valide\r\n
 ```
 
 Le quaternion UART utilise le format signé Q14, avec un point égal à
@@ -195,18 +195,20 @@ La même rotation est appliquée au quaternion.
 | --- | --- |
 | `header` | Horodatage à la réception et repère du châssis |
 | `speed_m_s` | Vitesse en m/s. La fourche fournit la magnitude et l’IMU estime le signe, avec repli sur l’ESC. |
+| `speed_valid` | Booléen. Vrai à l’arrêt confirmé ou lorsque le signe provient de l’IMU. |
 | `battery_mv` | mV |
 | `orientation` | Quaternion X, Y, Z, W |
 | `yaw_deg` | Degrés, calculé à partir du quaternion |
 | `yaw_rate_rad_s` | rad/s autour de Z |
 | `accel_x_m_s2`, `accel_y_m_s2` | m/s², X vers l’avant et Y vers la gauche |
 | `imu_valid` | Booléen partagé par le quaternion, le yaw, le gyro et les accélérations |
-| `range_m`, `range_valid` | Distance en mètres et validité. Un sonar désactivé, sans écho ou en panne I²C publie `0.0` et `false`. |
+| `range_m`, `range_valid` | Lecture du sonar en mètres et validité. La valeur reste publiée lorsque le booléen est faux. |
 
-Le STM32 continue à publier si l’IMU est invalide. Les valeurs IMU
-précédentes restent disponibles et les lignes Yaw et Gz de l’écran
-portent un `x` au bord droit. L’odométrie suspend l’intégration pendant
-la coupure et reprend à partir du premier horodatage valide.
+Les trois indicateurs de validité accompagnent les valeurs. Lorsque
+l’IMU ne répond plus, la télémétrie conserve ses dernières mesures.
+L’odométrie suspend l’intégration si `imu_valid=false` et reprend à
+partir du premier horodatage valide. Les abonnés choisissent comment
+interpréter chaque indicateur.
 Le firmware et les nœuds ROS doivent utiliser la même version du protocole.
 
 Le watchdog est exécuté par TIM6. À l’expiration, le STM32 met l’ESC au
@@ -234,6 +236,12 @@ de réception du STM32.
 | `direction_droite_deg` | −30° | Entier avec `−30° ≤ droite < centre` |
 | `watchdog_ms` | 2000 ms | Entier de 100 à 10 000 ms inclus |
 | `sonar_actif` | `true` | Booléen `true` ou `false` |
+| `Gain_Ki_Reverse` | 2,0 | Multiplicateur du gain intégral arrière, de 0,000001 à 99,999999 |
+| `anticipation_max` | 0,040 | Commande normalisée de 0 à 1, commune aux deux sens |
+| `anticipation_facteur` | 0,16 par m/s | De 0 à 99,999999, commun aux deux sens |
+| `integrale_max_avant`, `integrale_max_arriere` | 1,000 / 0,300 | Magnitude maximale de l’intégrale, de 0 à 1 |
+| `commande_max_avant`, `commande_max_arriere` | 1,000 / 0,300 | Magnitude maximale de traction, de 0 à 1 |
+| `frein` | −1,000 | Commande normalisée de −1 à 0, soit 1 000 à 1 480 µs sur Sorbonne1 |
 
 Pour le servo Herkulex, `direction_centre_deg` fixe la position de
 référence entre les butées et la position de retour en l’absence de
@@ -259,20 +267,17 @@ lancement, modifier le YAML.
 ### Sonar SRF10
 
 Au démarrage, le SRF10 est désactivé. Il reste désactivé si le profil
-chargé omet `sonar_actif`. Une trame de profil peut porter le champ final
-`0` ou `1` après le nom du véhicule. Les trames de télémétrie conservent
-le même format.
+chargé omet `sonar_actif`. Le profil Sorbonne1 active le sonar.
 
 Une fois le sonar activé, le STM32 déclenche une mesure toutes les
 100 ms et lit le résultat après au moins 65 ms. La boucle principale
 continue de servir l’IMU, l’écran et la télémétrie pendant la conversion.
 L’état interne `sonar_etat`, lisible via SWD avec les symboles de l’ELF,
-distingue `SONAR_HORS_PORTEE` de `SONAR_PANNE_I2C`. Les deux états ont
-la même représentation dans `/stm32`.
-
-Pour déployer la prise en charge du SRF10, flasher le firmware
-correspondant et reconstruire le bridge installé avec
-`colcon build --symlink-install --packages-select low_level`.
+distingue `SONAR_HORS_PORTEE` de `SONAR_PANNE_I2C`. Ces deux états
+donnent `range_valid=false`. Une réponse sans écho est publiée telle
+qu’elle est lue, par exemple 11,29 m pour le code 1129 cm. En cas
+d’échec I²C ou de désactivation, la dernière lecture reste publiée,
+avec zéro comme valeur initiale.
 
 
 ## Écran embarqué
@@ -284,16 +289,19 @@ courante. Les boutons servent uniquement à la navigation.
 
 | Page | Contenu |
 | --- | --- |
-| Principale | Nom du profil, vitesse, tension de batterie, cap Yaw et vitesse de rotation Gz |
-| Sonar | Distance en mètres, `disabled` lorsque le sonar est désactivé, `no_echo` en l’absence d’écho, `I2C error` en cas de panne I²C |
-| Asservissement | Kp, Ti et délai du watchdog du profil chargé |
+| Conduite | Profil, vitesse mesurée, consigne, batterie et état ESC |
+| Capteurs | Sonar, cap Yaw, vitesse de rotation Gz et accélération longitudinale Ax |
+| Asservissement | Sortie ESC, écart de vitesse, intégrale avec sa borne et amplitude maximale de traction du sens actif |
+| Réglages | Watchdog, Kp, Ti effectif, maximum et facteur d’anticipation, frein normalisé |
 | Direction | Centre, offset et butées du profil chargé |
+| Diagnostic vitesse (temporaire) | Magnitude de la fourche, source du signe et arrêt confirmé |
 
-Un `x` en bord droit signale une mesure invalide. Sur la page principale,
-il apparaît sur les lignes IMU Yaw et Gz. Sur la page Sonar, il accompagne
-`no_echo` et les erreurs I²C. Un sonar désactivé affiche `disabled` seul.
-Le firmware prépare uniquement le contenu de la page active et
-répartit les transferts de l’écran sur plusieurs créneaux de télémétrie.
+Le `x` à droite de la vitesse correspond à `speed_valid=false`. Sur
+la page Capteurs, le `x` du sonar correspond à `range_valid=false` et
+les trois marques IMU à `imu_valid=false`. Quand le sonar est désactivé,
+la ligne affiche `disabled` avec le `x`. Le firmware prépare uniquement
+le contenu de la page active et répartit les transferts de l’écran
+sur plusieurs créneaux de télémétrie.
 
 ## Inversion de marche et asservissement
 
@@ -314,10 +322,11 @@ cycle supplémentaire de 20 ms sans nouveau front valide.
 Le PI agit sur la vitesse en valeur absolue. L’intégrale est remise à
 zéro en quittant la traction, lors d’un changement d’état et à
 l’application d’un profil. Le firmware bloque l’accumulation vers la
-saturation et borne la commande par sens. L’anticipation est limitée
-à 0,040 en commande normalisée dans les deux sens. Le gain intégral
-arrière vaut deux fois celui de l’avant. La page Asservissement affiche
-l’intégrale et sa borne, 1,000 en avant et 0,300 en arrière.
+saturation et borne séparément l’intégrale et la commande pour chaque
+sens. L’anticipation est commune aux deux sens. Le `Ti` effectif vaut
+`Ti` en avant et `Ti / Gain_Ki_Reverse` en arrière, soit 0,400 s et
+0,200 s avec Sorbonne1. Le réglage `frein=-1.0` rétablit l’impulsion
+historique de 1 000 µs.
 
 Sur les deux derniers paliers en charge de trois secondes à ±0,250 m/s,
 la médiane de la dernière seconde était de +0,268 à +0,300 m/s en avant
@@ -350,13 +359,45 @@ par la fourche.
 
 Sur la page principale, un `x` à droite de la vitesse indique que
 le signe IMU est indéterminé, y compris lorsque le repli ESC
-fournit le signe publié. La trame UART et le message ROS conservent
-leurs champs existants. Le `x` couvre les deux cas, repli ESC
-et magnitude seule.
+fournit le signe publié. Le `x` couvre les deux cas, repli ESC
+et magnitude seule, avec `speed_valid=false` dans les deux cas.
 
-Au banc, les poussées manuelles ont confirmé les deux signes. L’essai
-final au sol à ±0,250 m/s a confirmé le passage par zéro avant chaque
+Avant la révision 1, les poussées manuelles ont confirmé les deux
+signes. L’essai au sol à ±0,250 m/s a confirmé le passage par zéro avant chaque
 changement de signe, avec une première vitesse arrière à 706 ms et
 une première vitesse avant à 378 ms après les demandes respectives.
 L’IMU est restée valide pendant l’essai, le `x` a été observé sur
 l’écran et la vitesse mesurée est revenue à zéro au neutre.
+
+## Déploiement de la révision 1
+
+La trame de télémétrie ajoute `speed_valid` après `range_valid`. Après
+le nom du véhicule et `sonar_actif`, la trame de profil transmet huit
+entiers en millionièmes, dans cet ordre : `Gain_Ki_Reverse`,
+`anticipation_max`, `anticipation_facteur`, `integrale_max_avant`,
+`integrale_max_arriere`, `commande_max_avant`, `commande_max_arriere`,
+`frein`. Le firmware accepte aussi les anciens profils et applique alors
+les valeurs d’asservissement de démarrage.
+
+Flasher le firmware et reconstruire le paquet avec
+`colcon build --symlink-install --packages-select low_level`. Les
+abonnés compilés qui utilisent `Stm32Telemetry` doivent être
+reconstruits avec l’interface mise à jour. Relancer le bridge et les
+abonnés avec l’environnement ROS correspondant.
+
+### Validation de la révision 1
+
+Le paquet a été reconstruit dans un workspace de test séparé sur la Pi.
+Avec le STM32 réel sur USB, `/stm32` a été mesuré entre 39,98 et 40,00 Hz.
+Les profils invalides ont été refusés. La désactivation du sonar a
+conservé la dernière distance avec `range_valid=false`, et le repli ESC
+a publié une vitesse négative avec `speed_valid=false`.
+
+Les deux essais roues hors sol à ±0,250 m/s ont confirmé les inversions
+et le retour au neutre à vitesse nulle. Le premier recul a été mesuré
+entre 425 et 450 ms, la reprise avant entre 200 et 225 ms. Des pointes
+arrière ont atteint −0,650 m/s sur une trame. Les intervalles bruts de
+la fourche n’ont pas été capturés et la cause reste indéterminée.
+
+Les six pages et la navigation Haut/Bas ont été vérifiées visuellement
+à l’arrêt sur Sorbonne1.

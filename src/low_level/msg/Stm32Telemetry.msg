@@ -2,6 +2,8 @@
 # Convention du châssis : X vers l’avant, Y vers la gauche, Z vers le haut.
 std_msgs/Header header
 float64 speed_m_s
+# Vrai si le véhicule est arrêté ou si l’IMU a établi le sens de la vitesse.
+bool speed_valid
 uint32 battery_mv
 geometry_msgs/Quaternion orientation
 float64 yaw_deg

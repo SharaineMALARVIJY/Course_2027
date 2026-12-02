@@ -46,24 +46,23 @@
 #define DISTANCE_1_TOUR_AXE_TRANSMISSION_MM 79
 #define PROFIL_VALIDITE_MS 700U
 #define PROFIL_NOM_MAX 16
-#define UART_TRAME_MAX 80
+#define UART_TRAME_MAX 144
 #define COMMANDE_VITESSE_OFFSET 4000
 #define COMMANDE_LONGUEUR 10
 #define COMMANDE_FILE_TAILLE 8
 #define AFFICHAGE 1
 #define TELEMETRIE_PERIODE_MS 25U // 40 Hz, independamment de la publication ROS.
 #define ESC_CONTROLE_S 0.020f
-#define ESC_FREIN_COMMANDE 0.30f
+#define ESC_PWM_MIN_US 1000U
+#define ESC_PWM_MAX_US 2000U
 #define ESC_FREIN_MIN_MS 40U
 #define ESC_FREIN_MAX_MS 200U
 #define ESC_NEUTRE_ARMEMENT_MS 200U
-#define ESC_MAX_AVANT 1.0f
-#define ESC_ANTICIPATION_AVANT_MAX 0.04f
-#define ESC_ANTICIPATION_AVANT_PAR_M_S 0.16f
-#define ESC_ANTICIPATION_ARRIERE_MAX 0.04f
-#define ESC_ANTICIPATION_ARRIERE_PAR_M_S 0.16f
-#define ESC_MAX_ARRIERE 0.30f
-#define ESC_GAIN_INTEGRAL_ARRIERE 2.0f
+#define PROFIL_MICRO 1000000
+#define PROFIL_ASSERVISSEMENT_DEFAUT \
+	.gain_ki_reverse = 2.0f, .anticipation_max = 0.04f, .anticipation_facteur = 0.16f, \
+	.integrale_max_avant = 1.0f, .integrale_max_arriere = 0.30f, \
+	.commande_max_avant = 1.0f, .commande_max_arriere = 0.30f, .frein = -1.0f
 #define SENS_FOND_IMU_MS 250U
 #define SENS_FENETRE_DEPART_MS 200U
 #define SENS_ECHANTILLON_MAX_MS 60U
@@ -200,6 +199,11 @@ typedef struct {
 	char nom[PROFIL_NOM_MAX + 1];
 	float kp;
 	float ti;
+	float gain_ki_reverse;
+	float anticipation_max, anticipation_facteur;
+	float integrale_max_avant, integrale_max_arriere;
+	float commande_max_avant, commande_max_arriere;
+	float frein;
 	int32_t centre;
 	int32_t offset;
 	int32_t gauche;
@@ -219,6 +223,7 @@ static Profil profil = {
 	.droite = DIR_DROITE - DIR_MILIEU,
 	.watchdog_ms = 2000U,
 	.sonar_actif = 0,
+	PROFIL_ASSERVISSEMENT_DEFAUT,
 };
 static volatile uint8_t reinitialiser_pi;
 
@@ -239,13 +244,13 @@ static volatile uint8_t commande_lecture;
 static volatile uint32_t commande_reception_ms;
 static volatile uint8_t commande_active;
 volatile float vitesse_mesuree_m_s = 0;
-float vitesse_consigne_m_s = 0;
+volatile float vitesse_consigne_m_s = 0;
 static volatile int32_t vitesse_consigne_mm_s;
 volatile int32_t vitesse_mesuree_mm_s = 0;
 static volatile int32_t direction_consigne_deg;
 float echelon_consigne_m_s = 2;
 float echelon_commande = 0.0;
-float commande;
+volatile float commande;
 static volatile uint8_t front_fourche;
 static volatile uint8_t fourche_en_mouvement;
 static volatile uint32_t arrets_fourche;
@@ -259,7 +264,17 @@ static int8_t sens_traction;
 static volatile int8_t sens_repli_esc;
 static volatile uint8_t transition_sens_esc;
 static volatile float integrale_pi;
-static volatile float borne_integrale_pi = ESC_MAX_AVANT;
+typedef enum {
+	ESC_NEUTRE,
+	ESC_AVANT,
+	ESC_FREIN_AVANT,
+	ESC_ARMEMENT_ARRIERE,
+	ESC_ARRIERE,
+	ESC_ATTENTE_AVANT,
+	ESC_ATTENTE_ARRIERE
+} EtatEsc;
+
+static volatile EtatEsc etat_esc = ESC_NEUTRE;
 #ifdef DEBUG
 // Lisibles par ST-LINK, sans changer le protocole UART.
 static uint8_t commande_a_mesurer;
@@ -296,7 +311,7 @@ typedef enum {
 
 // Conserver la cause d'invalidité observable via SWD, y compris en Release.
 static volatile SonarEtat sonar_etat = SONAR_INCONNU;
-static uint16_t sonar_distance_mm;
+static uint32_t sonar_distance_mm;
 static uint8_t sonar_conversion_en_cours;
 
 static void actualiser_sonar(void)
@@ -315,7 +330,6 @@ static void actualiser_sonar(void)
 
 		sonar_conversion_en_cours = 0;
 		uint8_t donnees[2];
-		sonar_distance_mm = 0;
 		if (__HAL_I2C_GET_FLAG(&hi2c1, I2C_FLAG_BUSY) ||
 		    HAL_I2C_Mem_Read(&hi2c1, SONAR_ADRESSE, SONAR_REG_DISTANCE, I2C_MEMADD_SIZE_8BIT,
 		                     donnees, sizeof donnees, SONAR_I2C_TIMEOUT_MS) != HAL_OK) {
@@ -324,12 +338,9 @@ static void actualiser_sonar(void)
 		}
 
 		uint16_t distance_cm = ((uint16_t)donnees[0] << 8) | donnees[1];
-		if (distance_cm == 0 || distance_cm >= SONAR_SANS_ECHO_CM) {
-			sonar_etat = SONAR_HORS_PORTEE;
-			return;
-		}
-		sonar_distance_mm = distance_cm * 10U;
-		sonar_etat = SONAR_VALIDE;
+		sonar_distance_mm = (uint32_t)distance_cm * 10U;
+		sonar_etat = distance_cm == 0 || distance_cm >= SONAR_SANS_ECHO_CM ?
+		             SONAR_HORS_PORTEE : SONAR_VALIDE;
 		return;
 	}
 
@@ -342,7 +353,6 @@ static void actualiser_sonar(void)
 	if (__HAL_I2C_GET_FLAG(&hi2c1, I2C_FLAG_BUSY) ||
 	    HAL_I2C_Mem_Write(&hi2c1, SONAR_ADRESSE, SONAR_REG_COMMANDE, I2C_MEMADD_SIZE_8BIT,
 	                      &commande, sizeof commande, SONAR_I2C_TIMEOUT_MS) != HAL_OK) {
-		sonar_distance_mm = 0;
 		sonar_etat = SONAR_PANNE_I2C;
 		return;
 	}
@@ -528,66 +538,110 @@ static void formater_milli(char *texte, size_t taille, const char *label,
 
 typedef enum {
 	ECRAN_PRINCIPAL,
-	ECRAN_SONAR,
+	ECRAN_CAPTEURS,
 	ECRAN_ASSERVISSEMENT,
+	ECRAN_REGLAGES,
 	ECRAN_DIRECTION,
+	ECRAN_DIAGNOSTIC_VITESSE,
 	ECRAN_NOMBRE_VUES
 } VueEcran;
 
+typedef struct {
+	int32_t vitesse, magnitude;
+	uint32_t distance_mm;
+	uint8_t vitesse_valide, distance_valide, arret_fourche;
+	const char *source_signe;
+} TelemetrieEcran;
+
 static uint8_t preparer_vue_ecran(VueEcran vue, char lignes[5][32],
-                                  int32_t vitesse, uint8_t vitesse_valide,
-                                  const MesureImu *imu, uint8_t imu_valide)
+                                  const TelemetrieEcran *mesure, const MesureImu *imu,
+                                  uint8_t imu_valide)
 {
-	// Le texte et les marques restent fixes pendant les transferts de la vue.
+	static const char *const noms_esc[] = {
+		[ESC_NEUTRE] = "Neutre", [ESC_AVANT] = "Avant", [ESC_FREIN_AVANT] = "Frein",
+		[ESC_ARMEMENT_ARRIERE] = "Armement AR", [ESC_ARRIERE] = "Arriere",
+		[ESC_ATTENTE_AVANT] = "Attente AV", [ESC_ATTENTE_ARRIERE] = "Attente AR"
+	};
+	// Figé pour toutes les bandes d’un même rafraîchissement.
 	memset(lignes, 0, 5 * sizeof lignes[0]);
 	switch (vue) {
-	case ECRAN_PRINCIPAL:
+	case ECRAN_PRINCIPAL: {
+		EtatEsc etat = etat_esc;
 		snprintf(lignes[0], sizeof lignes[0], "%s", profil.nom);
-		formater_milli(lignes[1], sizeof lignes[1], "Vit : ", vitesse, "m/s");
-		snprintf(lignes[2], sizeof lignes[2], "Vbat : %5u mV", (unsigned int)tensionBatterie);
-		formater_milli(lignes[3], sizeof lignes[3], "Yaw : ", yaw_ecran_mdeg(imu), "deg");
-		formater_milli(lignes[4], sizeof lignes[4], "Gz : ",
+		formater_milli(lignes[1], sizeof lignes[1], "Vit : ", mesure->vitesse, "m/s");
+		formater_milli(lignes[2], sizeof lignes[2], "Cible : ", vitesse_consigne_mm_s * commande_active, "m/s");
+		formater_milli(lignes[3], sizeof lignes[3], "Vbat : ", tensionBatterie, "V");
+		snprintf(lignes[4], sizeof lignes[4], "ESC : %s", noms_esc[etat]);
+		return mesure->vitesse_valide ? 0 : 1U << 1;
+	}
+	case ECRAN_CAPTEURS:
+		snprintf(lignes[0], sizeof lignes[0], "Capteurs");
+		if (profil.sonar_actif)
+			formater_milli(lignes[1], sizeof lignes[1], "Sonar : ", mesure->distance_mm, "m");
+		else
+			snprintf(lignes[1], sizeof lignes[1], "Sonar : disabled");
+		formater_milli(lignes[2], sizeof lignes[2], "Yaw : ", yaw_ecran_mdeg(imu), "deg");
+		formater_milli(lignes[3], sizeof lignes[3], "Gz : ",
 		               lroundf(imu->gyro_brut * IMU_GYRO_MRAD_S_PAR_POINT), "rad/s");
-		return (vitesse_valide ? 0 : 1U << 1) | (imu_valide ? 0 : (1U << 3) | (1U << 4));
-	case ECRAN_SONAR:
-		snprintf(lignes[0], sizeof lignes[0], "Sonar SRF10");
-		if (!profil.sonar_actif) {
-			snprintf(lignes[1], sizeof lignes[1], "Dist : disabled");
-			return 0;
-		}
-		switch (sonar_etat) {
-		case SONAR_VALIDE:
-			formater_milli(lignes[1], sizeof lignes[1], "Dist : ", sonar_distance_mm, "m");
-			return 0;
-		case SONAR_HORS_PORTEE:
-			snprintf(lignes[1], sizeof lignes[1], "Dist : no_echo");
-			break;
-		case SONAR_PANNE_I2C:
-			snprintf(lignes[1], sizeof lignes[1], "Dist : I2C error");
-			break;
-		case SONAR_INCONNU:
-			snprintf(lignes[1], sizeof lignes[1], "Dist : --");
-			break;
-		}
-		return 1U << 1;
-	case ECRAN_ASSERVISSEMENT:
+		formater_milli(lignes[4], sizeof lignes[4], "Ax : ", imu->accel_x_brut * 10, "m/s2");
+		return (mesure->distance_valide ? 0 : 1U << 1) |
+		       (imu_valide ? 0 : (1U << 2) | (1U << 3) | (1U << 4));
+	case ECRAN_ASSERVISSEMENT: {
+		uint32_t primask = __get_PRIMASK();
+		__disable_irq();
+		EtatEsc etat = etat_esc;
+		float sortie = commande, integrale = integrale_pi;
+		int32_t cible = commande_active ? vitesse_consigne_mm_s : 0;
+		__set_PRIMASK(primask);
 		snprintf(lignes[0], sizeof lignes[0], "Asservissement");
-		formater_milli(lignes[1], sizeof lignes[1], "Kp : ", lroundf(profil.kp * 1000.0f), "");
-		formater_milli(lignes[2], sizeof lignes[2], "Ti : ", lroundf(profil.ti * 1000.0f), "s");
-		snprintf(lignes[3], sizeof lignes[3], "WD : %lu ms", (unsigned long)profil.watchdog_ms);
-		// Formater le PI uniquement sur cette page, hors de TIM6.
-		int32_t integrale_milli = lroundf(integrale_pi * 1000.0f);
-		formater_milli(lignes[4], sizeof lignes[4], "I : ", integrale_milli, "");
-		size_t longueur = strlen(lignes[4]);
-		formater_milli(lignes[4] + longueur, sizeof lignes[4] - longueur, "/ ",
-		               lroundf(borne_integrale_pi * 1000.0f), "");
+		formater_milli(lignes[1], sizeof lignes[1], etat == ESC_FREIN_AVANT ? "Frein : " : "Cmd : ",
+		               lroundf(sortie * 1000.0f), "");
+		if (etat != ESC_AVANT && etat != ESC_ARRIERE) {
+			snprintf(lignes[2], sizeof lignes[2], "PI inactif");
+			break;
+		}
+		int32_t cible_abs = cible < 0 ? -cible : cible;
+		float borne_i = etat == ESC_ARRIERE ? profil.integrale_max_arriere : profil.integrale_max_avant;
+		float borne_cmd = etat == ESC_ARRIERE ? profil.commande_max_arriere : profil.commande_max_avant;
+		formater_milli(lignes[2], sizeof lignes[2], "Err : ", cible_abs - mesure->magnitude, "m/s");
+		formater_milli(lignes[3], sizeof lignes[3], "I : ", lroundf(integrale * 1000.0f), "");
+		size_t longueur = strlen(lignes[3]);
+		formater_milli(lignes[3] + longueur, sizeof lignes[3] - longueur, "/ ",
+		               lroundf(borne_i * 1000.0f), "");
+		formater_milli(lignes[4], sizeof lignes[4], "Cmd max : ", lroundf(borne_cmd * 1000.0f), "");
 		break;
+	}
+	case ECRAN_REGLAGES: {
+		EtatEsc etat = etat_esc;
+		snprintf(lignes[0], sizeof lignes[0], "Reglages WD:%lu ms", (unsigned long)profil.watchdog_ms);
+		formater_milli(lignes[1], sizeof lignes[1], "Kp : ", lroundf(profil.kp * 1000.0f), "");
+		if (etat == ESC_AVANT || etat == ESC_ARRIERE) {
+			float ti = etat == ESC_ARRIERE ? profil.ti / profil.gain_ki_reverse : profil.ti;
+			uint64_t ti_ms = llroundf(ti * 1000.0f);
+			snprintf(lignes[2], sizeof lignes[2], "Ti : %lu.%03lu s",
+			         (unsigned long)(ti_ms / 1000U), (unsigned long)(ti_ms % 1000U));
+		} else {
+			snprintf(lignes[2], sizeof lignes[2], "PI inactif");
+		}
+		formater_milli(lignes[3], sizeof lignes[3], "Ant : ", lroundf(profil.anticipation_max * 1000.0f), "");
+		size_t longueur = strlen(lignes[3]);
+		formater_milli(lignes[3] + longueur, sizeof lignes[3] - longueur, "/ ",
+		               lroundf(profil.anticipation_facteur * 1000.0f), "");
+		formater_milli(lignes[4], sizeof lignes[4], "Frein : ", lroundf(profil.frein * 1000.0f), "");
+		break;
+	}
 	case ECRAN_DIRECTION:
 		snprintf(lignes[0], sizeof lignes[0], "Direction");
 		snprintf(lignes[1], sizeof lignes[1], "Centre : %ld deg", (long)profil.centre);
 		snprintf(lignes[2], sizeof lignes[2], "Offset : %ld deg", (long)profil.offset);
 		snprintf(lignes[3], sizeof lignes[3], "Gauche : %ld deg", (long)profil.gauche);
 		snprintf(lignes[4], sizeof lignes[4], "Droite : %ld deg", (long)profil.droite);
+		break;
+	case ECRAN_DIAGNOSTIC_VITESSE:
+		snprintf(lignes[0], sizeof lignes[0], "Diag. vitesse");
+		formater_milli(lignes[1], sizeof lignes[1], "Fourche : ", mesure->magnitude, "m/s");
+		snprintf(lignes[2], sizeof lignes[2], "Signe : %s", mesure->source_signe);
+		snprintf(lignes[3], sizeof lignes[3], "Arret : %s", mesure->arret_fourche ? "oui" : "non");
 		break;
 	case ECRAN_NOMBRE_VUES:
 		break;
@@ -736,8 +790,7 @@ int main(void)
   uint32_t dernier_affichage = debut - ECRAN_PERIODE_MS;
   MesureImu imu = {.qw = IMU_QUATERNION_ECHELLE};
   uint8_t imu_valide = 0;
-  int32_t vitesse_publiee = 0;
-  uint8_t vitesse_valide = 1;
+  TelemetrieEcran telemetrie = {.vitesse_valide = 1, .arret_fourche = 1, .source_signe = "-"};
   EstimationSens estimation = {.debut_phase = debut, .dernier_echantillon = debut};
   char lignes_ecran[5][32];
   uint8_t page_ecran = 0;
@@ -775,23 +828,30 @@ int main(void)
 			__set_PRIMASK(primask);
 			int8_t sens = actualiser_sens(&estimation, HAL_GetTick(), arrets, roule, magnitude,
 			                              transition_esc, imu_valide, imu.accel_x_brut);
-			vitesse_valide = !roule || sens != 0;
-			// Le x reste visible lorsque le signe provient du repli ESC.
 			int8_t sens_publie = sens != 0 ? sens : sens_esc;
-			vitesse_publiee = sens_publie < 0 ? -magnitude : magnitude;
+			telemetrie = (TelemetrieEcran){
+				.vitesse = sens_publie < 0 ? -magnitude : magnitude,
+				.magnitude = magnitude,
+				.distance_mm = sonar_distance_mm,
+				.vitesse_valide = !roule || sens != 0,
+				.distance_valide = profil.sonar_actif && sonar_etat == SONAR_VALIDE,
+				.arret_fourche = !roule,
+				.source_signe = !roule ? "-" : sens != 0 ? "IMU" : sens_esc != 0 ? "ESC" : "?"
+			};
 			// L’IRQ possède ce tampon jusqu’à la fin du TX. Une nouvelle trame
 			// ne peut l’écraser qu’après la fin ou l’abandon du transfert précédent.
 			static char trame[128];
 			if (huart2.gState != HAL_UART_STATE_READY)
 				HAL_UART_AbortTransmit(&huart2); // La trame précédente avait un créneau entier.
 			int longueur = snprintf(trame, sizeof trame,
-			                        "t,%ld,%lu,%ld,%ld,%ld,%ld,%d,%ld,%ld,%u,%u,%u\r\n",
-			                        (long)vitesse_publiee, (unsigned long)tensionBatterie,
+			                        "t,%ld,%lu,%ld,%ld,%ld,%ld,%d,%ld,%ld,%u,%lu,%u,%u\r\n",
+			                        (long)telemetrie.vitesse, (unsigned long)tensionBatterie,
 			                        (long)imu.qx, (long)imu.qy, (long)imu.qz, (long)imu.qw,
 			                        (int)imu.gyro_brut,
 			                        (long)imu.accel_x_brut, (long)imu.accel_y_brut,
-			                        (unsigned int)imu_valide, (unsigned int)sonar_distance_mm,
-			                        (unsigned int)(sonar_etat == SONAR_VALIDE));
+			                        (unsigned int)imu_valide, (unsigned long)telemetrie.distance_mm,
+			                        (unsigned int)telemetrie.distance_valide,
+			                        (unsigned int)telemetrie.vitesse_valide);
 			HAL_UART_Transmit_IT(&huart2, (uint8_t *)trame, longueur);
 		}
 
@@ -821,7 +881,7 @@ int main(void)
 				if (!page_ecran && (vue_a_rafraichir ||
 				    maintenant - dernier_affichage >= ECRAN_PERIODE_MS)) {
 					lignes_invalides = preparer_vue_ecran(vue_ecran, lignes_ecran,
-					                                      vitesse_publiee, vitesse_valide, &imu, imu_valide);
+					                                      &telemetrie, &imu, imu_valide);
 					dernier_affichage = maintenant;
 					vue_a_rafraichir = 0;
 					ecran_erreur = 0;
@@ -956,7 +1016,7 @@ static uint8_t lire_champ_profil(char **champ, int32_t *valeur)
 	char *debut = *champ;
 	char *fin = strchr(debut, ',');
 	if (fin == NULL)
-		return 0;
+		fin = debut + strlen(debut);
 
 	uint8_t negatif = *debut == '-';
 	debut += negatif;
@@ -967,7 +1027,7 @@ static uint8_t lire_champ_profil(char **champ, int32_t *valeur)
 		return 0;
 
 	*valeur = negatif ? -nombre : nombre;
-	*champ = fin + 1;
+	*champ = *fin == ',' ? fin + 1 : fin;
 	return 1;
 }
 
@@ -983,19 +1043,46 @@ static uint8_t nom_profil_valide(const char *nom)
 	return 1;
 }
 
-// Les anciens profils omettent le dernier champ et désactivent le sonar.
-static uint8_t lire_options_profil(char *nom, uint8_t *sonar_actif)
+// Les anciens profils conservent les réglages de démarrage de l’asservissement.
+static uint8_t lire_options_profil(char *nom, Profil *candidat)
 {
-	char *separateur = strchr(nom, ',');
-	*sonar_actif = 0;
-	if (separateur != NULL) {
-		const char *valeur = separateur + 1;
-		if (strcmp(valeur, "0") != 0 && strcmp(valeur, "1") != 0)
-			return 0;
-		*sonar_actif = valeur[0] == '1';
-		*separateur = '\0';
-	}
-	return nom_profil_valide(nom);
+	char *champ = strchr(nom, ',');
+	if (champ == NULL)
+		return nom_profil_valide(nom);
+	*champ++ = '\0';
+	size_t longueur = strlen(champ);
+	if (!nom_profil_valide(nom) || longueur == 0 || champ[longueur - 1] == ',')
+		return 0;
+	int32_t sonar;
+	if (!lire_champ_profil(&champ, &sonar) || sonar < 0 || sonar > 1)
+		return 0;
+	candidat->sonar_actif = sonar;
+	if (*champ == '\0')
+		return 1;
+
+	int32_t gain, anticipation_max, anticipation_facteur, integrale_av, integrale_ar;
+	int32_t commande_av, commande_ar, frein;
+	if (!lire_champ_profil(&champ, &gain) || !lire_champ_profil(&champ, &anticipation_max) ||
+	    !lire_champ_profil(&champ, &anticipation_facteur) ||
+	    !lire_champ_profil(&champ, &integrale_av) || !lire_champ_profil(&champ, &integrale_ar) ||
+	    !lire_champ_profil(&champ, &commande_av) || !lire_champ_profil(&champ, &commande_ar) ||
+	    !lire_champ_profil(&champ, &frein) || *champ != '\0')
+		return 0;
+	if (gain <= 0 || anticipation_facteur < 0 || anticipation_max < 0 || anticipation_max > PROFIL_MICRO ||
+	    integrale_av < 0 || integrale_av > PROFIL_MICRO || integrale_ar < 0 || integrale_ar > PROFIL_MICRO ||
+	    commande_av < 0 || commande_av > PROFIL_MICRO || commande_ar < 0 || commande_ar > PROFIL_MICRO ||
+	    frein < -PROFIL_MICRO || frein > 0)
+		return 0;
+
+	candidat->gain_ki_reverse = gain / (float)PROFIL_MICRO;
+	candidat->anticipation_max = anticipation_max / (float)PROFIL_MICRO;
+	candidat->anticipation_facteur = anticipation_facteur / (float)PROFIL_MICRO;
+	candidat->integrale_max_avant = integrale_av / (float)PROFIL_MICRO;
+	candidat->integrale_max_arriere = integrale_ar / (float)PROFIL_MICRO;
+	candidat->commande_max_avant = commande_av / (float)PROFIL_MICRO;
+	candidat->commande_max_arriere = commande_ar / (float)PROFIL_MICRO;
+	candidat->frein = frein / (float)PROFIL_MICRO;
+	return 1;
 }
 
 // Vérifier le format puis appliquer le profil entier avant d’envoyer sa confirmation.
@@ -1003,7 +1090,6 @@ static void traiter_profil(TrameCommande *trame)
 {
 	char *champ = (char *)trame->octets + 2;
 	int32_t id, kp, ti, centre, offset, gauche, droite, watchdog;
-	uint8_t sonar_actif;
 	const char *resultat = "invalide";
 
 	if (!lire_champ_profil(&champ, &id) || id < 1 || id > 99999999)
@@ -1015,7 +1101,7 @@ static void traiter_profil(TrameCommande *trame)
 	    lire_champ_profil(&champ, &kp) && lire_champ_profil(&champ, &ti) &&
 	    lire_champ_profil(&champ, &centre) && lire_champ_profil(&champ, &offset) &&
 	    lire_champ_profil(&champ, &gauche) && lire_champ_profil(&champ, &droite) &&
-	    lire_champ_profil(&champ, &watchdog) && lire_options_profil(champ, &sonar_actif) &&
+	    lire_champ_profil(&champ, &watchdog) &&
 	    ti > 0 && watchdog >= 0) {
 		Profil candidat = {
 			.kp = kp / 1000000.0f,
@@ -1025,8 +1111,10 @@ static void traiter_profil(TrameCommande *trame)
 			.gauche = gauche,
 			.droite = droite,
 			.watchdog_ms = watchdog,
-			.sonar_actif = sonar_actif,
+			PROFIL_ASSERVISSEMENT_DEFAUT,
 		};
+		if (!lire_options_profil(champ, &candidat))
+			goto repondre;
 		strcpy(candidat.nom, champ);
 
 		uint32_t primask = __get_PRIMASK();
@@ -1037,7 +1125,6 @@ static void traiter_profil(TrameCommande *trame)
 			profil = candidat;
 			if (!profil.sonar_actif) {
 				sonar_conversion_en_cours = 0;
-				sonar_distance_mm = 0;
 				sonar_etat = SONAR_INCONNU;
 			}
 			reinitialiser_pi = 1;
@@ -1048,6 +1135,7 @@ static void traiter_profil(TrameCommande *trame)
 		__set_PRIMASK(primask);
 	}
 
+repondre:;
 	char reponse[32];
 	int longueur = snprintf(reponse, sizeof reponse, "p,%ld,%s\r\n", (long)id, resultat);
 	// Les réponses de profil partagent USART2 avec la télémétrie.
@@ -1115,8 +1203,8 @@ void cmd_vitesse_0_1(float commande_0_1)
 		dc = VAR_MIN_AR + commande_0_1*(VAR_MAX_AV-VAR_MIN_AV);//valeur voiture maxime
 											// voiture Mathis et Florian (1430 et 1570)
 	}
-	dc=dc<1000?1000:dc;
-	dc=dc>2000?2000:dc;
+	dc = dc < ESC_PWM_MIN_US ? ESC_PWM_MIN_US : dc;
+	dc = dc > ESC_PWM_MAX_US ? ESC_PWM_MAX_US : dc;
 	__HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, dc);
 }
 
@@ -1163,16 +1251,6 @@ void HAL_TIM_IC_CaptureCallback(TIM_HandleTypeDef* htim)
 	}
 	//HAL_GPIO_WritePin(LED1_GPIO_Port, LED1_Pin,0);
 }
-
-typedef enum {
-	ESC_NEUTRE,
-	ESC_AVANT,
-	ESC_FREIN_AVANT,
-	ESC_ARMEMENT_ARRIERE,
-	ESC_ARRIERE,
-	ESC_ATTENTE_AVANT,
-	ESC_ATTENTE_ARRIERE
-} EtatEsc;
 
 static void piloter_esc(float consigne, float mesure, uint8_t arret_confirme, uint32_t maintenant)
 {
@@ -1253,29 +1331,27 @@ static void piloter_esc(float consigne, float mesure, uint8_t arret_confirme, ui
 	if (arret_confirme && !transition_sens_esc)
 		sens_repli_esc = 0;
 	if (etat == ESC_FREIN_AVANT) {
-		// Ce PWM négatif freine la marche avant. Le dernier sens de traction reste valable.
-		sortie = -ESC_FREIN_COMMANDE;
+		// Échelle dédiée : -1 reproduit le frein historique à 1000 µs.
+		sortie = profil.frein;
 	} else if (etat == ESC_AVANT || etat == ESC_ARRIERE) {
-		float borne = etat == ESC_ARRIERE ? ESC_MAX_ARRIERE : ESC_MAX_AVANT;
-		borne_integrale_pi = borne;
+		float borne = etat == ESC_ARRIERE ? profil.commande_max_arriere : profil.commande_max_avant;
+		float borne_i = etat == ESC_ARRIERE ? profil.integrale_max_arriere : profil.integrale_max_avant;
 		float cible = fabsf(consigne);
 		float erreur = cible - mesure;
 		// Compenser une partie du seuil de traction, uniquement dans le sens engagé.
-		float anticipation = etat == ESC_AVANT ?
-			fminf(ESC_ANTICIPATION_AVANT_MAX, ESC_ANTICIPATION_AVANT_PAR_M_S * cible) :
-			fminf(ESC_ANTICIPATION_ARRIERE_MAX, ESC_ANTICIPATION_ARRIERE_PAR_M_S * cible);
+		float anticipation = fminf(profil.anticipation_max, profil.anticipation_facteur * cible);
 		float commande_sans_integrale = profil.kp * erreur + anticipation;
 		float increment = profil.kp * ESC_CONTROLE_S / (2.0f * profil.ti)
 		                  * (erreur + erreur_precedente);
 		// Corriger plus vite l’écart de suivi en marche arrière.
 		if (etat == ESC_ARRIERE)
-			increment *= ESC_GAIN_INTEGRAL_ARRIERE;
+			increment *= profil.gain_ki_reverse;
 		float integrale = integrale_pi;
 		float demande = commande_sans_integrale + integrale;
 		// Bloquer l’accumulation vers une saturation et autoriser la désaturation.
 		if (!((demande >= borne && increment > 0.0f) ||
 		      (demande <= 0.0f && increment < 0.0f))) {
-			integrale = fmaxf(-borne, fminf(borne, integrale + increment));
+			integrale = fmaxf(-borne_i, fminf(borne_i, integrale + increment));
 			integrale_pi = integrale;
 		}
 		erreur_precedente = erreur;
@@ -1288,8 +1364,12 @@ static void piloter_esc(float consigne, float mesure, uint8_t arret_confirme, ui
 			sortie = -sortie;
 	}
 
+	etat_esc = etat;
 	commande = sortie;
-	cmd_vitesse_0_1(sortie);
+	if (etat == ESC_FREIN_AVANT)
+		__HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, (uint32_t)(VAR_0 + sortie * (VAR_0 - ESC_PWM_MIN_US)));
+	else
+		cmd_vitesse_0_1(sortie);
 }
 
 void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef* htim)

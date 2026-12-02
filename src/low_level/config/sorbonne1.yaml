@@ -9,3 +9,11 @@ stm32_uart_bridge:
     direction_droite_deg: -30
     watchdog_ms: 2000
     sonar_actif: true
+    Gain_Ki_Reverse: 2.0
+    anticipation_max: 0.04
+    anticipation_facteur: 0.16
+    integrale_max_avant: 1.0
+    integrale_max_arriere: 0.30
+    commande_max_avant: 1.0
+    commande_max_arriere: 0.30
+    frein: -1.0
