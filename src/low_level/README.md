@@ -291,8 +291,9 @@ courante. Les boutons servent uniquement à la navigation.
 | --- | --- |
 | Conduite | Profil, vitesse mesurée, consigne, batterie et état ESC |
 | Capteurs | Sonar, cap Yaw, vitesse de rotation Gz et accélération longitudinale Ax |
-| Asservissement | Sortie ESC, écart de vitesse, intégrale avec sa borne et amplitude maximale de traction du sens actif |
-| Réglages | Watchdog, Kp, Ti effectif, maximum et facteur d’anticipation, frein normalisé |
+| Asservissement | État ESC, commande avec sa limite de traction ou la mention `Frein`, écart de vitesse, intégrale avec sa borne |
+| Réglages PI | Kp, Ti effectif, maximum et facteur d’anticipation |
+| ESC / Sécurité | Watchdog, commande de frein, durée minimale du freinage et durée du neutre d’armement arrière |
 | Direction | Centre, offset et butées du profil chargé |
 | Diagnostic vitesse (temporaire) | Magnitude de la fourche, source du signe et arrêt confirmé |
 
@@ -301,7 +302,8 @@ la page Capteurs, le `x` du sonar correspond à `range_valid=false` et
 les trois marques IMU à `imu_valid=false`. Quand le sonar est désactivé,
 la ligne affiche `disabled` avec le `x`. Le firmware prépare uniquement
 le contenu de la page active et répartit les transferts de l’écran
-sur plusieurs créneaux de télémétrie.
+sur plusieurs créneaux de télémétrie. Hors traction, les libellés de
+l’écart, de l’intégrale et de `Ti` restent affichés avec `PI inactif`.
 
 ## Inversion de marche et asservissement
 
@@ -309,11 +311,12 @@ TIM6 pilote l’ESC à un pas nominal de 20 ms. Pour inverser le sens,
 le firmware attend le premier zéro de vitesse de la fourche puis un
 cycle supplémentaire de 20 ms sans nouveau front valide.
 
-- **Avant → arrière**. Le premier signal négatif sert au freinage, pour
-  200 ms au maximum. Si le véhicule roule encore, le firmware attend
-  l’arrêt au neutre. Il maintient ensuite le neutre 200 ms avant
-  d’engager la marche arrière. Tout nouveau front pendant l’armement
-  impose de confirmer de nouveau l’arrêt et de recommencer l’armement.
+- **Avant → arrière**. Le premier signal négatif sert au freinage. Le
+  firmware applique le frein pendant au moins 40 ms et le maintient
+  jusqu’à l’arrêt confirmé tant que la consigne arrière reste active.
+  Il tient ensuite le neutre 200 ms avant d’engager la marche arrière.
+  Tout nouveau front pendant l’armement impose de confirmer de nouveau
+  l’arrêt au neutre et de recommencer l’armement.
 - **Arrière → avant**. Le firmware coupe la traction et attend l’arrêt
   au neutre avant d’engager la marche avant.
 - Une consigne nulle ou une expiration du watchdog annule la transition
@@ -401,3 +404,20 @@ la fourche n’ont pas été capturés et la cause reste indéterminée.
 
 Les six pages et la navigation Haut/Bas ont été vérifiées visuellement
 à l’arrêt sur Sorbonne1.
+
+## Révision 2
+
+Le freinage avant → arrière reste actif tant que la consigne arrière
+reste valide et que l’arrêt n’est pas confirmé. Le minimum de 40 ms et
+le neutre d’armement de 200 ms sont conservés. Le profil, la trame UART
+et le type ROS de la révision 1 restent compatibles.
+
+Le test logiciel a maintenu le frein à 1 000 µs pendant 660 ms jusqu’à
+l’arrêt simulé, puis a vérifié le neutre de 200 ms et les libellés selon
+l’état de l’ESC. Roues hors sol à ±0,250 m/s, le recul a été détecté
+après 403 ms et la reprise avant après 180 ms. Une consigne unique
+sans renvoi a donné un retour à vitesse nulle après 2,112 s, avec
+un watchdog réglé à 2 s. L’UART a été mesuré à 39,87 Hz.
+
+Les libellés des pages Asservissement, Réglages PI et ESC / Sécurité
+ont été confirmés lisibles sur l’écran de Sorbonne1.

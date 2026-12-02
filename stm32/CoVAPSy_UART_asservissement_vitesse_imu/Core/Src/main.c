@@ -56,7 +56,6 @@
 #define ESC_PWM_MIN_US 1000U
 #define ESC_PWM_MAX_US 2000U
 #define ESC_FREIN_MIN_MS 40U
-#define ESC_FREIN_MAX_MS 200U
 #define ESC_NEUTRE_ARMEMENT_MS 200U
 #define PROFIL_MICRO 1000000
 #define PROFIL_ASSERVISSEMENT_DEFAUT \
@@ -532,15 +531,16 @@ static void formater_milli(char *texte, size_t taille, const char *label,
                            int32_t valeur, const char *unite)
 {
 	uint32_t absolu = valeur < 0 ? -(int64_t)valeur : valeur;
-	snprintf(texte, taille, "%s%s%u.%03u %s", label, valeur < 0 ? "-" : "",
-	         (unsigned int)(absolu / 1000), (unsigned int)(absolu % 1000), unite);
+	snprintf(texte, taille, "%s%s%u.%03u%s%s", label, valeur < 0 ? "-" : "",
+	         (unsigned int)(absolu / 1000), (unsigned int)(absolu % 1000), *unite ? " " : "", unite);
 }
 
 typedef enum {
 	ECRAN_PRINCIPAL,
 	ECRAN_CAPTEURS,
 	ECRAN_ASSERVISSEMENT,
-	ECRAN_REGLAGES,
+	ECRAN_REGLAGES_PI,
+	ECRAN_SECURITE,
 	ECRAN_DIRECTION,
 	ECRAN_DIAGNOSTIC_VITESSE,
 	ECRAN_NOMBRE_VUES
@@ -594,42 +594,52 @@ static uint8_t preparer_vue_ecran(VueEcran vue, char lignes[5][32],
 		int32_t cible = commande_active ? vitesse_consigne_mm_s : 0;
 		__set_PRIMASK(primask);
 		snprintf(lignes[0], sizeof lignes[0], "Asservissement");
-		formater_milli(lignes[1], sizeof lignes[1], etat == ESC_FREIN_AVANT ? "Frein : " : "Cmd : ",
-		               lroundf(sortie * 1000.0f), "");
+		snprintf(lignes[1], sizeof lignes[1], "Etat: %s", noms_esc[etat]);
+		formater_milli(lignes[2], sizeof lignes[2], "Cmd/max: ", lroundf(sortie * 1000.0f), "");
+		size_t longueur_cmd = strlen(lignes[2]);
 		if (etat != ESC_AVANT && etat != ESC_ARRIERE) {
-			snprintf(lignes[2], sizeof lignes[2], "PI inactif");
+			snprintf(lignes[2] + longueur_cmd, sizeof lignes[2] - longueur_cmd,
+			         "%s", etat == ESC_FREIN_AVANT ? "/Frein" : "/--");
+			snprintf(lignes[3], sizeof lignes[3], "Err: PI inactif");
+			snprintf(lignes[4], sizeof lignes[4], "I/borne: PI inactif");
 			break;
 		}
 		int32_t cible_abs = cible < 0 ? -cible : cible;
 		float borne_i = etat == ESC_ARRIERE ? profil.integrale_max_arriere : profil.integrale_max_avant;
 		float borne_cmd = etat == ESC_ARRIERE ? profil.commande_max_arriere : profil.commande_max_avant;
-		formater_milli(lignes[2], sizeof lignes[2], "Err : ", cible_abs - mesure->magnitude, "m/s");
-		formater_milli(lignes[3], sizeof lignes[3], "I : ", lroundf(integrale * 1000.0f), "");
-		size_t longueur = strlen(lignes[3]);
-		formater_milli(lignes[3] + longueur, sizeof lignes[3] - longueur, "/ ",
+		formater_milli(lignes[2] + longueur_cmd, sizeof lignes[2] - longueur_cmd, "/",
+		               lroundf(borne_cmd * 1000.0f), "");
+		formater_milli(lignes[3], sizeof lignes[3], "Err: ", cible_abs - mesure->magnitude, "m/s");
+		formater_milli(lignes[4], sizeof lignes[4], "I/borne: ", lroundf(integrale * 1000.0f), "");
+		size_t longueur_i = strlen(lignes[4]);
+		formater_milli(lignes[4] + longueur_i, sizeof lignes[4] - longueur_i, "/",
 		               lroundf(borne_i * 1000.0f), "");
-		formater_milli(lignes[4], sizeof lignes[4], "Cmd max : ", lroundf(borne_cmd * 1000.0f), "");
 		break;
 	}
-	case ECRAN_REGLAGES: {
+	case ECRAN_REGLAGES_PI: {
 		EtatEsc etat = etat_esc;
-		snprintf(lignes[0], sizeof lignes[0], "Reglages WD:%lu ms", (unsigned long)profil.watchdog_ms);
-		formater_milli(lignes[1], sizeof lignes[1], "Kp : ", lroundf(profil.kp * 1000.0f), "");
+		snprintf(lignes[0], sizeof lignes[0], "Reglages PI");
+		formater_milli(lignes[1], sizeof lignes[1], "Kp: ", lroundf(profil.kp * 1000.0f), "");
 		if (etat == ESC_AVANT || etat == ESC_ARRIERE) {
 			float ti = etat == ESC_ARRIERE ? profil.ti / profil.gain_ki_reverse : profil.ti;
 			uint64_t ti_ms = llroundf(ti * 1000.0f);
-			snprintf(lignes[2], sizeof lignes[2], "Ti : %lu.%03lu s",
+			snprintf(lignes[2], sizeof lignes[2], "Ti: %lu.%03lu s",
 			         (unsigned long)(ti_ms / 1000U), (unsigned long)(ti_ms % 1000U));
 		} else {
-			snprintf(lignes[2], sizeof lignes[2], "PI inactif");
+			snprintf(lignes[2], sizeof lignes[2], "Ti: PI inactif");
 		}
-		formater_milli(lignes[3], sizeof lignes[3], "Ant : ", lroundf(profil.anticipation_max * 1000.0f), "");
-		size_t longueur = strlen(lignes[3]);
-		formater_milli(lignes[3] + longueur, sizeof lignes[3] - longueur, "/ ",
+		formater_milli(lignes[3], sizeof lignes[3], "Ant. max: ", lroundf(profil.anticipation_max * 1000.0f), "");
+		formater_milli(lignes[4], sizeof lignes[4], "Ant. facteur: ",
 		               lroundf(profil.anticipation_facteur * 1000.0f), "");
-		formater_milli(lignes[4], sizeof lignes[4], "Frein : ", lroundf(profil.frein * 1000.0f), "");
 		break;
 	}
+	case ECRAN_SECURITE:
+		snprintf(lignes[0], sizeof lignes[0], "ESC / Securite");
+		snprintf(lignes[1], sizeof lignes[1], "Watchdog: %lu ms", (unsigned long)profil.watchdog_ms);
+		formater_milli(lignes[2], sizeof lignes[2], "Cmd frein: ", lroundf(profil.frein * 1000.0f), "");
+		snprintf(lignes[3], sizeof lignes[3], "Frein min: %u ms", ESC_FREIN_MIN_MS);
+		snprintf(lignes[4], sizeof lignes[4], "Neutre AR: %u ms", ESC_NEUTRE_ARMEMENT_MS);
+		break;
 	case ECRAN_DIRECTION:
 		snprintf(lignes[0], sizeof lignes[0], "Direction");
 		snprintf(lignes[1], sizeof lignes[1], "Centre : %ld deg", (long)profil.centre);
@@ -1282,8 +1292,6 @@ static void piloter_esc(float consigne, float mesure, uint8_t arret_confirme, ui
 				suivant = ESC_ATTENTE_AVANT;
 			else if (arret_confirme && maintenant - debut_etat >= ESC_FREIN_MIN_MS)
 				suivant = ESC_ARMEMENT_ARRIERE;
-			else if (maintenant - debut_etat >= ESC_FREIN_MAX_MS)
-				suivant = ESC_ATTENTE_ARRIERE;
 			break;
 		// Le deuxième signal négatif exige un arrêt confirmé et 200 ms au neutre.
 		case ESC_ARMEMENT_ARRIERE:
@@ -1305,7 +1313,7 @@ static void piloter_esc(float consigne, float mesure, uint8_t arret_confirme, ui
 				suivant = ESC_AVANT;
 			break;
 		case ESC_ATTENTE_ARRIERE:
-			// Après le freinage, rester au neutre tant que la fourche détecte du mouvement.
+			// Un front pendant l’armement impose un nouvel arrêt confirmé au neutre.
 			if (consigne > 0.0f)
 				suivant = ESC_ATTENTE_AVANT;
 			else if (arret_confirme)
