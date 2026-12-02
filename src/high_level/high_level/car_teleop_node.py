@@ -117,7 +117,7 @@ class CarTeleopNode(Node):
     def lire_clavier(self):
         click.echo(f'Téléopération clavier sur {self.commandes.topic_name}')
         self.afficher_pas()
-        click.echo('↑/↓ Vitesse   ←/→ Direction   s Stop   r Inverser   q/Ctrl+C Quitter')
+        click.echo('↑/↓ Vitesse   ←/→ Direction   s Stop   r Inverser   q Quitter')
         click.echo('u/i Pas vitesse +/−   j/k Pas direction +/−')
 
         # L’exécuteur ROS tourne en arrière-plan. Seul le clavier écrit dans le terminal.
