@@ -23,7 +23,8 @@ def generate_launch_description():
 
     covapsy_node = Node(
         package='low_level',
-        executable='stm32_uart_bridge',
+        executable='bridge_stm32.py',
+        # Le nom ROS reste celui du schéma YAML et des services de calibration.
         name='stm32_uart_bridge',
         output='screen',
         emulate_tty=True,

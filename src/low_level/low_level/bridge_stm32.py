@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 from ackermann_msgs.msg import AckermannDrive
 from ament_index_python.packages import get_package_share_directory
+import json
 from pathlib import Path
 from rcl_interfaces.msg import ParameterDescriptor, SetParametersResult
 import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.parameter import Parameter, parameter_dict_from_yaml_file
+from rclpy.qos import DurabilityPolicy, QoSProfile
+from std_msgs.msg import String
 from rclpy.signals import SignalHandlerOptions
 import serial as s
 import select
@@ -39,8 +42,6 @@ ASSERVISSEMENT_DEFAUT = {
     'anticipation_facteur': 0.16,
     'integrale_max_avant': 1.0,
     'integrale_max_arriere': 0.30,
-    'commande_max_avant': 1.0,
-    'commande_max_arriere': 0.30,
     'frein': -1.0,
 }
 PROFIL_DEFAUT = {
@@ -55,6 +56,8 @@ PROFIL_DEFAUT = {
     'watchdog_ms': 2000,
     'fourche_filtre_us': 20,
     'sonar_actif': False,
+    'vitesse_max_avant_m_s': 4.0,
+    'vitesse_max_arriere_m_s': 2.0,
     **ASSERVISSEMENT_DEFAUT,
 }
 REPONSES_PROFIL = {
@@ -101,6 +104,10 @@ class NoeudCommande(Node):
                 champ = parametres.get('direction_offset_deg')
             valeur = Parameter.from_parameter_msg(champ).value if champ is not None else defaut
             self.declare_parameter(nom, valeur)
+        self.publisher_profil = self.create_publisher(
+            String, '~/profil_applique', QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        )
+        self._profil_transmis = None
         self._profil_id = time.monotonic_ns() % 99999999
         self._profil_en_attente = None
         self._profil_resultat = None
@@ -161,11 +168,13 @@ class NoeudCommande(Node):
             and 0 <= profil['anticipation_facteur'] <= PROFIL_MAX_TRANSMISSIBLE
             and all(0 <= profil[champ] <= 1 for champ in (
                 'anticipation_max', 'integrale_max_avant', 'integrale_max_arriere',
-                'commande_max_avant', 'commande_max_arriere',
             ))
             and -1 <= profil['frein'] <= 0
         )
-        if not (gains_valides and re.fullmatch(r'[ -~]{1,16}', nom) and ',' not in nom
+        vitesse_max_avant = profil['vitesse_max_avant_m_s']
+        vitesse_max_arriere = profil['vitesse_max_arriere_m_s']
+        if not (0.001 <= vitesse_max_avant <= 95.999 and 0.001 <= vitesse_max_arriere <= 4.0
+                and gains_valides and re.fullmatch(r'[ -~]{1,16}', nom) and ',' not in nom
                 and 0 <= kp <= 1 and 0.05 <= ti <= 10
                 and -30 <= droite < centre < gauche <= 30
                 and -25 <= offset_avant <= 25 and -25 <= offset_arriere <= 25
@@ -176,16 +185,21 @@ class NoeudCommande(Node):
         self._profil_id = self._profil_id % 99999999 + 1
         self._profil_resultat = None
         asservissement = ','.join(str(round(profil[champ] * ECHELLE_PROFIL))
-                                  for champ in ASSERVISSEMENT_DEFAUT)
+                                  for champ in ASSERVISSEMENT_DEFAUT if champ != 'frein')
+        frein = round(profil['frein'] * ECHELLE_PROFIL)
         trame = (
             f'p,{self._profil_id},{round(kp * ECHELLE_PROFIL)},{round(ti * ECHELLE_PROFIL)},'
             f'{centre},{offset_avant},{gauche},{droite},{watchdog},{nom},{int(sonar_actif)},'
-            f'{asservissement},{offset_arriere},{fourche_filtre_us}\r'
+            f'{asservissement},1000000,1000000,{frein},{offset_arriere},{fourche_filtre_us},'
+            f'{round(vitesse_max_avant * 1000)},{round(vitesse_max_arriere * 1000)}\r'
         ).encode('ascii')
+        # Le résultat de la transmission est incertain jusqu'à l'accusé du STM32.
+        self.publisher_profil.publish(String(data='null'))
         erreur = self._ecrire_trame(trame)
         if erreur:
             self.get_logger().info(f"Profil STM32 non envoyé, {erreur}")
             return False
+        self._profil_transmis = profil.copy()
         self._profil_en_attente = time.monotonic() + PROFIL_ATTENTE_S
         return True
 
@@ -238,6 +252,12 @@ class NoeudCommande(Node):
         if match and self._profil_en_attente is not None and int(match[1]) == self._profil_id:
             self._profil_resultat = match[2]
             self._profil_en_attente = None
+            if self._profil_resultat == b'ok':
+                self.publisher_profil.publish(String(data=json.dumps({
+                    'id': self._profil_id,
+                    'nom': self.get_parameter('profil').value,
+                    'parametres': self._profil_transmis,
+                })))
             self.get_logger().info(REPONSES_PROFIL[self._profil_resultat])
 
     def _lire_port_serie_callback(self):

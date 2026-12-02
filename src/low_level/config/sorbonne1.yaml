@@ -3,7 +3,7 @@ stm32_uart_bridge:
     nom_affiche: "-Sorbonne1 2027-"
     direction_centre_deg: 0
     direction_offset_avant_deg: -3
-    direction_offset_arriere_deg: -3
+    direction_offset_arriere_deg: -8
     direction_gauche_deg: 28
     direction_droite_deg: -21
     watchdog_ms: 500
@@ -15,7 +15,7 @@ stm32_uart_bridge:
     anticipation_facteur: 0.16
     integrale_max_avant: 1.0
     integrale_max_arriere: 0.30
-    commande_max_avant: 1.0
-    commande_max_arriere: 0.30
+    vitesse_max_avant_m_s: 4.0
+    vitesse_max_arriere_m_s: 2.0
     frein: -1.0
     sonar_actif: true

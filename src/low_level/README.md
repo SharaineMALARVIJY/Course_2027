@@ -82,8 +82,9 @@ source /opt/ros/jazzy/setup.bash
 source install/setup.bash
 ```
 
-Reconstruire `low_level` après une modification du bridge ou de
-l’odométrie. CMake installe les exécutables Python renommés sous forme
+Reconstruire `low_level` après une modification du bridge, de
+l’odométrie ou de la calibration. Ajouter `tests` à la sélection si le
+paquet d’essai change. CMake installe les exécutables Python renommés sous forme
 de copies sur la Pi, même avec `--symlink-install`. Reconstruire aussi
 après une modification de `Stm32Telemetry.msg` ou l’ajout d’un nouveau
 fichier à installer.
@@ -131,9 +132,14 @@ Pour lancer uniquement le bridge, charger l’environnement ROS du workspace,
 puis utiliser l’une de ces commandes.
 
 ```sh
-ros2 run low_level stm32_uart_bridge
-ros2 run low_level stm32_uart_bridge --ros-args -p profil:=Sorbonne1
+ros2 run low_level bridge_stm32.py
+ros2 run low_level bridge_stm32.py --ros-args -p profil:=Sorbonne1
 ```
+
+L’exécutable s’appelle `bridge_stm32.py`. Le nom du nœud ROS est
+`stm32_uart_bridge`, utilisé pour les paramètres et le profil acquitté
+sur `/stm32_uart_bridge/profil_applique`. Ce sujet conserve le dernier
+profil confirmé pour les abonnés qui démarrent plus tard.
 
 Le paramètre de lancement `profil` vaut `Sorbonne1` par défaut. Le bridge
 charge [`config/sorbonne1.yaml`](config/sorbonne1.yaml) depuis le répertoire
@@ -241,8 +247,14 @@ de réception du STM32.
 | `anticipation_max` | 0,040 | Commande normalisée de 0 à 1, commune aux deux sens |
 | `anticipation_facteur` | 0,16 par m/s | De 0 à 99,999999, commun aux deux sens |
 | `integrale_max_avant`, `integrale_max_arriere` | 1,000 / 0,300 | Magnitude maximale de l’intégrale, de 0 à 1 |
-| `commande_max_avant`, `commande_max_arriere` | 1,000 / 0,300 | Magnitude maximale de traction, de 0 à 1 |
+| `vitesse_max_avant_m_s`, `vitesse_max_arriere_m_s` | 4,0 / 2,0 m/s | Magnitudes de 0,001 à 95,999 m/s en avant et de 0,001 à 4,000 m/s en arrière |
 | `frein` | −1,000 | Commande normalisée de −1 à 0, soit 1 000 à 1 480 µs sur Sorbonne1 |
+
+Le STM32 borne la consigne de vitesse à l'intervalle
+`[-vitesse_max_arriere_m_s, +vitesse_max_avant_m_s]` avant l'asservissement.
+Par défaut, cela donne −2,0 à +4,0 m/s. La commande normalisée `cmd`
+est bornée à −1,00 / +1,00. Les bornes d'intégrale et la commande de
+freinage restent configurables séparément.
 
 Pour le servo Herkulex, `direction_centre_deg` fixe la position de
 référence entre les butées et la position de retour en l’absence de
@@ -256,8 +268,9 @@ Après expiration de la commande, le servo revient au centre configuré à 0°.
 Dans un ancien YAML, `direction_offset_deg` sert de valeur par défaut
 pour chaque offset absent. Un ancien bridge envoie un offset commun que
 le nouveau firmware applique aux deux sens. La nouvelle trame de profil
-ajoute l’offset arrière et le seuil du filtre de la fourche après le
-champ de frein. Flasher le firmware à jour avant de lancer le nouveau bridge. La télémétrie UART et le type
+transmet après le frein l’offset arrière, le seuil du filtre de la fourche
+et les deux limites de vitesse en mm/s, avant puis arrière. Flasher le
+firmware à jour avant de lancer le nouveau bridge. La télémétrie UART et le type
 de `/stm32` restent identiques.
 
 À l’arrêt, on peut modifier un champ à la demande :
@@ -291,6 +304,119 @@ d’échec I²C ou de désactivation, la dernière lecture reste publiée,
 avec zéro comme valeur initiale.
 
 
+## Calibrer la direction
+
+Régler la direction avant les gains de propulsion. Choisir une zone
+dégagée et reproductible où la voiture peut rouler deux mètres dans
+le sens testé, avec une marge supplémentaire après l'arrêt. Le lidar
+surveille l'avant et le sonar l'arrière. Garder la téléopération et les
+autres sources de commandes arrêtées pendant la calibration.
+
+```sh
+colcon build --symlink-install --packages-select low_level
+source install/setup.bash
+ros2 launch low_level car_bringup.launch.py
+```
+
+Depuis la racine du dépôt, dans un autre terminal avec le même
+environnement ROS :
+
+```sh
+ros2 run low_level calibration_direction --ros-args -p profil:=Sorbonne1 -p sens:=avant -p distance_max_m:=2.0 -p vitesse:=0.4
+```
+
+Replacer la voiture au point de départ avant **chaque** armement. Le nœud
+applique l'offset du passage à l'arrêt, attend l'acquittement du STM32 et
+mesure le biais du gyroscope pendant deux secondes. Laisser la voiture
+immobile pendant cette phase. Le passage démarre ensuite automatiquement
+avec un braquage commandé à zéro.
+
+```sh
+ros2 service call /calibration_direction/armer std_srvs/srv/Trigger '{}'
+ros2 service call /calibration_direction/arreter std_srvs/srv/Trigger '{}'
+```
+
+- `sens` accepte `avant`, `arriere` ou `deux` (avant puis arrière).
+  Le sonar doit être activé pour un passage arrière.
+- `variations_deg` vaut `[-1, 0, 1]` par défaut, par rapport à l'offset
+  actif au début de la calibration du sens. Avec une référence de
+  −3°, les candidats sont −4°, −3° et −2°.
+- `repetitions` et `verifications` valent deux par défaut. Le nœud
+  retient le candidat ayant la médiane des rotations absolues par
+  mètre la plus faible. Chaque passage de vérification doit respecter
+  `tolerance_deg_par_m` (3°/m par défaut).
+- `distance_max_m` est le budget total **par passage**, arrêt compris.
+  Il vaut 2,0 m par défaut et peut passer à 3,0 m si la zone le permet.
+  Le nœud réserve la distance d'arrêt, écarte les 12 premiers cm de
+  mouvement et exige au moins 35 cm de mesures pour calculer le score.
+  `vitesse` est une magnitude de 0,4 à 0,6 m/s.
+
+Le CSV contient l'offset testé, le biais, la rotation intégrée, la
+distance utilisée et les données de télémétrie de chaque passage. Le
+signe du mouvement peut provenir du repli ESC. La confirmation
+d'immobilité reste requise avant d'appliquer un offset et de mesurer le
+biais. Une perte de l'IMU, un obstacle ou une mesure indisponible
+interrompt le passage.
+
+Après la réussite de toutes les vérifications demandées, le nœud écrit
+en une fois les offsets dans `src/low_level/config/<profil>.yaml`.
+`fichier_profil` permet d'indiquer explicitement le chemin du YAML source.
+Si la calibration s'interrompt ou échoue, le YAML garde ses valeurs
+initiales et le dernier offset d'essai acquitté reste actif sur le
+STM32 jusqu'au prochain chargement du profil.
+
+### Calibration alternée avant et arrière
+
+`calibration_direction2` utilise le même gyroscope et compare les deux
+sens au cours d'une seule campagne. Placer la voiture orientée dans la
+direction du parcours, avec la distance indiquée libre devant elle et
+la place nécessaire à l'arrêt. Démarrer le bringup, puis lancer depuis
+la racine du dépôt dans un terminal interactif :
+
+```sh
+ros2 run low_level calibration_direction2 --ros-args \
+  -p profil:=Sorbonne1 -p distance_max_m:=2.0 -p vitesse:=0.4
+```
+
+- **Entrée** lance la campagne ou la reprend après repositionnement.
+  La voiture reste immobile pendant la mesure du biais de l'IMU.
+- **x** interrompt le passage et attend l'immobilité. Les mesures
+  terminées restent disponibles. Replacer la voiture, de nouveau avec
+  la même distance libre devant elle, puis appuyer sur **Entrée**.
+- **q** arrête la voiture, applique les meilleurs offsets mesurés et
+  les enregistre dans le YAML après acquittement du STM32. Les sens
+  encore sans mesure conservent leur offset. Un arrêt anticipé peut
+  enregistrer des valeurs provisoires avant la fin des vérifications.
+  **Ctrl+C** quitte sans écrire le YAML.
+
+Le budget `distance_max_m` (2 m par défaut) délimite la zone le long du
+cap initial, arrêt compris. Le nœud estime la position à partir de la
+fourche et du gyro, alterne les sens et attend l'arrêt avant de changer
+d'offset ou de sens. Les actions ROS `~/armer`, `~/arreter` et
+`~/enregistrer` correspondent à **Entrée**, **x** et **q**.
+
+Les candidats sont relatifs à l'offset de chaque sens
+(`variations_deg`, par défaut `[-1, 0, 1]`). Le nœud affiche à chaque
+passage l'offset, la rotation en °/m et l'écart latéral estimé. Le CSV
+garde aussi la position et le cap. Après les comparaisons et les
+vérifications, la voiture reste à l'arrêt jusqu'à **q**.
+
+Par défaut, ce mode utilise la zone déclarée par l'opérateur sans arrêt
+sur lidar ou sonar. `detection_obstacles:=true` réactive les arrêts
+sur distance (et exige le sonar actif pour le recul). Les limites de
+distance, de durée et de cap (`cap_max_deg`, 25° par défaut) et l'arrêt
+sur perte de la télémétrie ou de l'IMU restent actifs.
+
+### Récupération du bus I²C
+
+L’IMU, le sonar et l’écran utilisent le même bus. Si les lignes ou le
+contrôleur I²C restent occupés pendant 25 ms, le STM32 tente de libérer
+le bus avec jusqu’à neuf impulsions d’horloge, puis réinitialise le
+contrôleur. Il espace les nouveaux essais de 250 ms tant que le bus
+reste bloqué. Après récupération, il reconfigure l’IMU et l’écran et
+reprend les mesures sonar. Le flux UART continue de signaler les
+mesures indisponibles avec les indicateurs `imu_valid` et `range_valid`.
+
 ## Écran embarqué
 
 L’écran démarre sur la page principale. BP1 (Haut) remonte d’une page
@@ -302,7 +428,7 @@ courante. Les boutons servent uniquement à la navigation.
 | --- | --- |
 | Conduite | Profil, vitesse mesurée, consigne, batterie et état ESC |
 | Capteurs | Sonar, cap Yaw, vitesse de rotation Gz et accélération longitudinale Ax |
-| Asservissement | État ESC, commande avec sa limite de traction ou la mention `Frein`, écart de vitesse, intégrale avec sa borne |
+| Asservissement | État ESC, commande normalisée (par exemple `Cmd=-1.00`), écart de vitesse, intégrale avec sa borne |
 | Réglages PI | Kp, Ti avant et arrière sur une seule ligne (`Ti A/R`), maximum et facteur d’anticipation |
 | ESC / Sécurité | Watchdog, commande de frein, durée minimale du freinage et seuil du filtre de la fourche |
 | Direction | Offsets avant et arrière, butées gauche et droite du profil chargé |
@@ -426,9 +552,11 @@ La trame de télémétrie ajoute `speed_valid` après `range_valid`. Après
 le nom du véhicule et `sonar_actif`, la trame de profil transmet huit
 entiers en millionièmes, dans cet ordre : `Gain_Ki_Reverse`,
 `anticipation_max`, `anticipation_facteur`, `integrale_max_avant`,
-`integrale_max_arriere`, `commande_max_avant`, `commande_max_arriere`,
-`frein`. Le firmware accepte aussi les anciens profils et applique alors
-les valeurs d’asservissement de démarrage.
+`integrale_max_arriere`, deux champs réservés, puis `frein`. Le bridge
+envoie `1000000` dans les deux champs réservés, auparavant consacrés aux
+limites de traction. Le firmware accepte aussi les anciens profils. Les
+limites de vitesse absentes de la trame prennent les valeurs embarquées
+de 4,0 m/s en avant et 2,0 m/s en arrière.
 
 Flasher le firmware et reconstruire le paquet avec
 `colcon build --symlink-install --packages-select low_level`. Les

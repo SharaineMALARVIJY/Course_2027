@@ -21,7 +21,7 @@ Dans un premier terminal SSH, avec le STM32 connecté à la Pi :
 
 ```sh
 source ~/ros2_ws/install/setup.bash
-ros2 run low_level stm32_uart_bridge
+ros2 run low_level bridge_stm32.py
 ```
 
 Dans un second terminal SSH, avec un terminal interactif (`ssh -t`) :

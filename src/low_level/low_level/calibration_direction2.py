@@ -1,0 +1,301 @@
+#!/usr/bin/env python3
+"""Compare les offsets avant et arrière en alternant les déplacements."""
+
+from collections import deque
+import math
+import os
+import select
+from statistics import median
+import sys
+import termios
+import time
+import tty
+
+from std_srvs.srv import Trigger
+
+from calibration_direction import CalibrationDirection, DISTANCE_DEPART_M, DISTANCE_MESURE_M, main
+
+
+class SerieDirection:
+    def __init__(self, sens, reference, reglages):
+        self.champ = f'direction_offset_{sens}_deg'
+        self.reference = reference
+        candidats = [reference + variation for variation in reglages['variations_deg']]
+        if any(not -25 <= offset <= 25 for offset in candidats):
+            raise ValueError(f'Offsets candidats hors plage pour la marche {sens}')
+        self.mesures = {offset: [] for offset in candidats}
+        self.passages = deque(candidats * reglages['repetitions'])
+        self.verifications = []
+        self.phase = 'comparaison'
+
+    def meilleur(self):
+        mesures = {offset: scores for offset, scores in self.mesures.items() if scores}
+        if not mesures:
+            return None
+        return min(mesures, key=lambda offset: (
+            median(map(abs, mesures[offset])), abs(offset - self.reference)
+        ))
+
+    def ajouter(self, score, repetitions_verification):
+        offset = self.passages.popleft()
+        if self.phase == 'comparaison':
+            self.mesures[offset].append(score)
+            if not self.passages:
+                self.phase = 'verification'
+                self.passages.extend([self.meilleur()] * repetitions_verification)
+        else:
+            self.verifications.append(score)
+            if not self.passages:
+                self.phase = 'terminee'
+
+    def decrire(self, tolerance):
+        offset = self.meilleur()
+        if offset is None:
+            return 'aucun offset mesuré'
+        infos = f'{offset:+d}°, rotation médiane {median(self.mesures[offset]):+.2f}°/m'
+        if self.verifications:
+            essais = ', '.join(f'{score:+.2f}' for score in self.verifications)
+            infos += f', vérifications {essais}°/m'
+            if self.phase == 'terminee':
+                valide = all(abs(score) <= tolerance for score in self.verifications)
+                infos += ', validé' if valide else ', hors tolérance'
+        return infos
+
+
+class CalibrationDirection2(CalibrationDirection):
+    def __init__(self, clavier=None):
+        super().__init__('calibration_direction2', {
+            'sens': 'deux',
+            'detection_obstacles': False,
+            'cap_max_deg': 25.0,
+        })
+        if self.reglages['sens'] != 'deux' or not 0 < self.reglages['cap_max_deg'] <= 45:
+            raise ValueError('Utiliser sens=deux et cap_max_deg dans ]0, 45]')
+        self.clavier = clavier
+        self.series = {}
+        self.prochain_sens = 'avant'
+        self.reprendre_origine = True
+        self.enchainer = False
+        self.action = None
+        self.offsets_a_ecrire = None
+        self.x = 0.0
+        self.y = 0.0
+        self.cap = 0.0
+        self.create_service(Trigger, '~/enregistrer', self.enregistrer)
+        self.get_logger().info('Entrée pour démarrer ou reprendre | x pour repositionner | q pour enregistrer et quitter.')
+
+    def surveiller_obstacles(self):
+        return self.reglages['detection_obstacles']
+
+    def disponible(self):
+        return self.x if self.arriere else self.reglages['distance_max_m'] - self.x
+
+    def armer(self, request, response):
+        if self.etat != 'attente' or self.action is not None:
+            response.message = 'Attendre la fin du passage ou de l’enregistrement'
+            return response
+        if not self.profil or self.profil.get('nom', '').casefold() != self.reglages['profil'].casefold():
+            response.message = 'Attendre le profil STM32 demandé'
+            return response
+        if self.series and all(s.phase == 'terminee' for s in self.series.values()):
+            response.message = 'Comparaison terminée. Appuyer sur q pour enregistrer.'
+            return response
+        if not self.series:
+            p = self.profil['parametres']
+            try:
+                self.series = {
+                    sens: SerieDirection(sens, p[f'direction_offset_{sens}_deg'], self.reglages)
+                    for sens in ('avant', 'arriere')
+                }
+            except ValueError as exc:
+                response.message = str(exc)
+                return response
+            for sens, serie in self.series.items():
+                self.get_logger().info(f'{sens} : référence {serie.reference:+d}°, candidats {list(serie.mesures)}.')
+        if self.reprendre_origine:
+            self.x = self.y = self.cap = 0.0
+            self.prochain_sens = 'avant'
+        self.sens = self.prochain_sens
+        self.arriere = self.sens == 'arriere'
+        self.vitesse = (-1 if self.arriere else 1) * self.reglages['vitesse']
+        serie = self.series[self.sens]
+        self.champ = serie.champ
+        self.phase = serie.phase if serie.passages else 'transit'
+        self.passages = serie.passages if serie.passages else deque([serie.meilleur()])
+        reserve = self.reserve_arret(abs(self.vitesse), self.sens)
+        minimum = reserve + (0.10 if self.phase == 'transit' else DISTANCE_DEPART_M + DISTANCE_MESURE_M)
+        if self.disponible() < minimum:
+            response.message = f'Distance utile insuffisante en {self.sens}. Repositionner avec x.'
+            return response
+        response = super().armer(request, response)
+        if response.success:
+            self.reprendre_origine = False
+            self.enchainer = False
+        return response
+
+    def telemetrie(self, msg):
+        avant, reception, distance = self.mesure, self.reception, self.distance_parcourue
+        super().telemetrie(msg)
+        if (self.etat not in ('palier', 'arret') or self.biais_gyro is None
+                or not self.frais(reception, self.reception) or not avant.imu_valid or not msg.imu_valid
+                or not math.isfinite(avant.yaw_rate_rad_s) or not math.isfinite(msg.yaw_rate_rad_s)):
+            return
+        dt = self.reception - reception
+        rotation = ((avant.yaw_rate_rad_s + msg.yaw_rate_rad_s) / 2 - self.biais_gyro) * dt
+        if distance != self.distance_parcourue:
+            # La phase d'arrêt avant envoie une impulsion négative pour freiner.
+            deplacement = (-1 if self.arriere else 1) * (self.distance_parcourue - distance)
+            self.x += deplacement * math.cos(self.cap + rotation / 2)
+            self.y += deplacement * math.sin(self.cap + rotation / 2)
+            self.cap += rotation
+
+    def demander_arret(self, action):
+        if self.offsets_a_ecrire is not None or self.action == 'q':
+            return
+        self.action = action
+        self.enchainer = False
+        if self.etat == 'palier':
+            self.lancer_arret('arrêt opérateur', time.monotonic())
+        elif self.etat in ('attente', 'biais'):
+            self.traiter_arret_operateur()
+
+    def arreter(self, _request, response):
+        self.demander_arret('x')
+        response.success = True
+        response.message = 'Pause demandée. Repositionner après confirmation de l’immobilité.'
+        return response
+
+    def enregistrer(self, _request, response):
+        self.demander_arret('q')
+        response.success = True
+        response.message = 'Arrêt et enregistrement demandés.'
+        return response
+
+    def traiter_arret_operateur(self):
+        action, self.action = self.action, None
+        offsets = {}
+        if action == 'q':
+            meilleurs = {serie.champ: serie.meilleur() for serie in self.series.values()}
+            offsets = {champ: offset for champ, offset in meilleurs.items() if offset is not None}
+            if not offsets:
+                self.etat = 'termine'
+                self.get_logger().info('Aucun passage exploitable à enregistrer.')
+                return
+        now = time.monotonic()
+        if (not self.frais(self.reception, now) or self.mesure.speed_m_s != 0
+                or not self.mesure.speed_sign_confirmed):
+            self.get_logger().warn('Immobilité non confirmée. Attendre avant de repositionner ou d’enregistrer.')
+            self.etat = 'attente'
+            return
+        if action == 'x':
+            self.reprendre_origine = True
+            self.etat = 'attente'
+            self.get_logger().info('Voiture arrêtée. Repositionner avec la distance libre devant, puis appuyer sur Entrée.')
+            return
+
+        self.etat = 'termine'
+        if self.profil != self.profil_essai or self.autre_commande():
+            self.get_logger().warn('Profil actif ou voie de commande modifiés. YAML inchangé.')
+            return
+        modifications = {champ: offset for champ, offset in offsets.items()
+                         if self.profil['parametres'][champ] != offset}
+        if modifications:
+            if not self.modifier_profil.service_is_ready():
+                self.get_logger().warn('Service de profil indisponible. YAML inchangé.')
+                return
+            self.offsets_a_ecrire = offsets
+            self.demander_profil(modifications, now)
+        else:
+            self.enregistrer_offsets(offsets)
+
+    def demarrer_biais(self, now):
+        if self.offsets_a_ecrire is not None:
+            self.enregistrer_offsets(self.offsets_a_ecrire)
+            self.etat = 'termine'
+        elif self.action:
+            self.traiter_arret_operateur()
+        else:
+            super().demarrer_biais(now)
+
+    def cycle(self):
+        if self.clavier is not None and select.select([self.clavier], [], [], 0)[0]:
+            for touche in os.read(self.clavier, 32):
+                if touche in (ord('x'), ord('q')):
+                    self.demander_arret(chr(touche))
+                elif touche in (10, 13) and self.etat == 'attente' and not self.annule:
+                    self.enchainer = True
+        if self.etat == 'attente' and self.enchainer:
+            self.enchainer = False
+            reponse = self.armer(None, Trigger.Response())
+            if not reponse.success:
+                self.get_logger().warn(reponse.message)
+        if self.etat != 'palier':
+            super().cycle()
+            return
+        now = time.monotonic()
+        raison = self.motif_arret(now)
+        if not raison and abs(math.degrees(self.cap)) >= self.reglages['cap_max_deg']:
+            raison = 'écart de cap maximal'
+        if not raison and now - self.debut >= self.reglages['duree_max_s']:
+            raison = 'durée maximale'
+        if not raison:
+            vitesse = max(abs(self.vitesse), abs(self.mesure.speed_m_s))
+            if self.disponible() <= self.reserve_arret(vitesse, self.sens):
+                raison = 'fin de passage'
+        if raison:
+            self.lancer_arret(raison, now)
+        else:
+            self.publier(self.vitesse)
+            self.tracer(now)
+
+    def fin_passage(self):
+        if self.annule:
+            return
+        if self.action:
+            self.traiter_arret_operateur()
+            return
+        self.etat = 'attente'
+        if (self.raison != 'fin de passage' or not 0 <= self.x <= self.reglages['distance_max_m']
+                or self.phase != 'transit' and self.distance_mesuree < DISTANCE_MESURE_M):
+            self.get_logger().warn(f'Passage écarté ({self.raison}). Appuyer sur x pour repositionner ou sur q pour enregistrer.')
+            return
+        if self.phase != 'transit':
+            self.noter_passage()
+        if all(s.phase == 'terminee' for s in self.series.values()):
+            self.get_logger().info('Les deux séries sont terminées. Appuyer sur q pour enregistrer.')
+            return
+        self.prochain_sens = 'avant' if self.arriere else 'arriere'
+        self.enchainer = True
+
+    def noter_passage(self):
+        score = math.degrees(self.rotation_rad) / self.distance_mesuree
+        self.get_logger().info(f'{self.sens}, {self.phase}, offset {self.offset:+d}° : '
+                               f'{score:+.2f}°/m sur {self.distance_mesuree:.2f} m, '
+                               f'écart latéral estimé {self.y:+.2f} m depuis le départ.')
+        p = self.reglages
+        self.series[self.sens].ajouter(score, p['verifications'])
+        for sens, serie in self.series.items():
+            self.get_logger().info(f'{sens} : {serie.decrire(p["tolerance_deg_par_m"])}.')
+
+    def colonnes_trace(self):
+        return (*super().colonnes_trace(), 'x_m', 'y_m', 'cap_depuis_depart_deg')
+
+    def valeurs_trace(self):
+        return (*super().valeurs_trace(), self.x, self.y, math.degrees(self.cap))
+
+
+def lancer():
+    if not sys.stdin.isatty():
+        main(CalibrationDirection2)
+        return
+    clavier = sys.stdin.fileno()
+    configuration = termios.tcgetattr(clavier)
+    try:
+        tty.setcbreak(clavier)
+        main(lambda: CalibrationDirection2(clavier))
+    finally:
+        termios.tcsetattr(clavier, termios.TCSADRAIN, configuration)
+
+
+if __name__ == '__main__':
+    lancer()

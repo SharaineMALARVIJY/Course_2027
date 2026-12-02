@@ -47,8 +47,10 @@
 #define DISTANCE_1_TOUR_AXE_TRANSMISSION_MM 79
 #define PROFIL_VALIDITE_MS 700U
 #define PROFIL_NOM_MAX 16
-#define UART_TRAME_MAX 144
+#define UART_TRAME_MAX 168
 #define COMMANDE_VITESSE_OFFSET 4000
+#define VITESSE_MAX_AVANT_UART_MM_S (99999 - COMMANDE_VITESSE_OFFSET)
+#define VITESSE_MAX_ARRIERE_UART_MM_S COMMANDE_VITESSE_OFFSET
 #define COMMANDE_LONGUEUR 10
 #define COMMANDE_FILE_TAILLE 8
 #define AFFICHAGE 1
@@ -63,7 +65,7 @@
 #define PROFIL_ASSERVISSEMENT_DEFAUT \
 	.gain_ki_reverse = 2.0f, .anticipation_max = 0.04f, .anticipation_facteur = 0.16f, \
 	.integrale_max_avant = 1.0f, .integrale_max_arriere = 0.30f, \
-	.commande_max_avant = 1.0f, .commande_max_arriere = 0.30f, .frein = -1.0f
+	.vitesse_max_avant_mm_s = 4000, .vitesse_max_arriere_mm_s = 2000, .frein = -1.0f
 #define SENS_FOND_IMU_MS 250U
 #define FOURCHE_FILTRE_DEFAUT_US 20 // Parasites mesurés à l’arrêt : 3 à 7 µs.
 #define FOURCHE_FILTRE_MAX_US 100
@@ -99,6 +101,13 @@
 #define SONAR_PERIODE_MS 100U
 #define SONAR_I2C_TIMEOUT_MS 2U
 #define ECRAN_I2C_TIMEOUT_MS 18U
+#define I2C1_BLOCAGE_MS 25U
+#define I2C1_REESSAI_MS 250U
+#define I2C1_SCL_PORT GPIOA
+#define I2C1_SCL_PIN GPIO_PIN_15
+#define I2C1_SDA_PORT GPIOB
+#define I2C1_SDA_PIN GPIO_PIN_7
+#define IMU_ECHECS_AVANT_RECONFIG 4U
 #define UART_TX_TIMEOUT_MS 10U
 
 //voitureraphael
@@ -215,7 +224,7 @@ typedef struct {
 	float gain_ki_reverse;
 	float anticipation_max, anticipation_facteur;
 	float integrale_max_avant, integrale_max_arriere;
-	float commande_max_avant, commande_max_arriere;
+	int32_t vitesse_max_avant_mm_s, vitesse_max_arriere_mm_s;
 	float frein;
 	int32_t centre;
 	int32_t offset_avant;
@@ -402,10 +411,11 @@ static void reinitialiser_imu(void)
 	HAL_Delay(2000);
 }
 
+static size_t indice_config_imu;
+
 // Reprendre la configuration au prochain créneau si le capteur répond tard au démarrage.
 static uint8_t configurer_imu(void)
 {
-	static size_t indice;
 	static uint8_t configuration[][2] = {
 		{PAGE_SWAP, 0}, {MODE_REG, 0}, {PAGE_SWAP, 1},
 		{ACC_CONF, 0x08}, {GYR_CONF_0, 0x23}, {GYR_CONF_1, 0}, {MAG_CONF, 0x1B},
@@ -414,21 +424,21 @@ static uint8_t configurer_imu(void)
 	};
 
 	// Une transaction par appel, avec un intervalle entre les changements de mode.
-	if (indice < sizeof configuration / sizeof configuration[0]) {
+	if (indice_config_imu < sizeof configuration / sizeof configuration[0]) {
 		if (__HAL_I2C_GET_FLAG(&hi2c1, I2C_FLAG_BUSY))
 			return 0;
-		if (HAL_I2C_Master_Transmit(&hi2c1, ADRESSE_BNO << 1, configuration[indice],
-		                            sizeof configuration[indice], IMU_I2C_TIMEOUT_MS) == HAL_OK)
-			++indice;
+		if (HAL_I2C_Master_Transmit(&hi2c1, ADRESSE_BNO << 1, configuration[indice_config_imu],
+		                            sizeof configuration[indice_config_imu], IMU_I2C_TIMEOUT_MS) == HAL_OK)
+			++indice_config_imu;
 		else
-			indice = 0;
+			indice_config_imu = 0;
 		return 0;
 	}
 
 	uint8_t mode;
 	if (lire_registres_imu(MODE_REG, &mode, 1) && (mode & 0x0F) == FUSION_MODE)
 		return 1;
-	indice = 0;
+	indice_config_imu = 0;
 	return 0;
 }
 
@@ -690,20 +700,16 @@ static uint8_t preparer_vue_ecran(VueEcran vue, char lignes[5][32],
 		__set_PRIMASK(primask);
 		snprintf(lignes[0], sizeof lignes[0], "Asservissement");
 		snprintf(lignes[1], sizeof lignes[1], "Etat: %s", noms_esc[etat]);
-		formater_milli(lignes[2], sizeof lignes[2], "Cmd/max: ", lroundf(sortie * 1000.0f), "");
-		size_t longueur_cmd = strlen(lignes[2]);
+		long commande_centiemes = lroundf(fabsf(sortie) * 100.0f);
+		snprintf(lignes[2], sizeof lignes[2], "Cmd=%s%ld.%02ld",
+		         sortie < 0.0f ? "-" : "", commande_centiemes / 100, commande_centiemes % 100);
 		if (etat != ESC_AVANT && etat != ESC_ARRIERE) {
-			snprintf(lignes[2] + longueur_cmd, sizeof lignes[2] - longueur_cmd,
-			         "%s", etat == ESC_FREIN_AVANT ? "/Frein" : "/--");
 			snprintf(lignes[3], sizeof lignes[3], "Err: PI inactif");
 			snprintf(lignes[4], sizeof lignes[4], "I/borne: PI inactif");
 			break;
 		}
 		int32_t cible_abs = cible < 0 ? -cible : cible;
 		float borne_i = etat == ESC_ARRIERE ? profil.integrale_max_arriere : profil.integrale_max_avant;
-		float borne_cmd = etat == ESC_ARRIERE ? profil.commande_max_arriere : profil.commande_max_avant;
-		formater_milli(lignes[2] + longueur_cmd, sizeof lignes[2] - longueur_cmd, "/",
-		               lroundf(borne_cmd * 1000.0f), "");
 		formater_milli(lignes[3], sizeof lignes[3], "Err: ", cible_abs - mesure->magnitude, "m/s");
 		formater_milli(lignes[4], sizeof lignes[4], "I/borne: ", lroundf(integrale * 1000.0f), "");
 		size_t longueur_i = strlen(lignes[4]);
@@ -783,6 +789,89 @@ static uint8_t ecran_i2c(u8g_t *ecran, uint8_t message, uint8_t valeur, void *do
 	                      donnees, longueur, ECRAN_I2C_TIMEOUT_MS) != HAL_OK))
 		ecran_erreur = 1;
 	return !ecran_erreur;
+}
+
+// TIM2 compte en microsecondes. Les interruptions restent actives pendant les impulsions.
+static void delai_bus_i2c(void)
+{
+	uint32_t debut = __HAL_TIM_GET_COUNTER(&htim2);
+	while (__HAL_TIM_GET_COUNTER(&htim2) - debut < 5U) {
+	}
+}
+
+static uint8_t lignes_i2c_libres(void)
+{
+	return HAL_GPIO_ReadPin(I2C1_SCL_PORT, I2C1_SCL_PIN) == GPIO_PIN_SET &&
+	       HAL_GPIO_ReadPin(I2C1_SDA_PORT, I2C1_SDA_PIN) == GPIO_PIN_SET;
+}
+
+// Bus clear UM10204 §3.16, puis restauration du contrôleur et des filtres CubeMX.
+static uint8_t recuperer_bus_i2c(void)
+{
+	HAL_I2C_DeInit(&hi2c1);
+	__HAL_RCC_I2C1_FORCE_RESET();
+	__HAL_RCC_I2C1_RELEASE_RESET();
+
+	// Précharger l'état relâché avant de passer les broches en sortie drain ouvert.
+	HAL_GPIO_WritePin(I2C1_SCL_PORT, I2C1_SCL_PIN, GPIO_PIN_SET);
+	HAL_GPIO_WritePin(I2C1_SDA_PORT, I2C1_SDA_PIN, GPIO_PIN_SET);
+	GPIO_InitTypeDef gpio = {
+		.Mode = GPIO_MODE_OUTPUT_OD,
+		.Pull = GPIO_NOPULL,
+		.Speed = GPIO_SPEED_FREQ_LOW,
+		.Pin = I2C1_SCL_PIN,
+	};
+	HAL_GPIO_Init(I2C1_SCL_PORT, &gpio);
+	gpio.Pin = I2C1_SDA_PIN;
+	HAL_GPIO_Init(I2C1_SDA_PORT, &gpio);
+	delai_bus_i2c();
+
+	uint8_t impulsions = 0;
+	for (; impulsions < 9U &&
+	       HAL_GPIO_ReadPin(I2C1_SCL_PORT, I2C1_SCL_PIN) == GPIO_PIN_SET &&
+	       HAL_GPIO_ReadPin(I2C1_SDA_PORT, I2C1_SDA_PIN) == GPIO_PIN_RESET; ++impulsions) {
+		HAL_GPIO_WritePin(I2C1_SCL_PORT, I2C1_SCL_PIN, GPIO_PIN_RESET);
+		delai_bus_i2c();
+		HAL_GPIO_WritePin(I2C1_SCL_PORT, I2C1_SCL_PIN, GPIO_PIN_SET);
+		delai_bus_i2c();
+	}
+	if (impulsions && lignes_i2c_libres()) {
+		// Émettre STOP uniquement si l’esclave a déjà relâché les lignes.
+		HAL_GPIO_WritePin(I2C1_SCL_PORT, I2C1_SCL_PIN, GPIO_PIN_RESET);
+		HAL_GPIO_WritePin(I2C1_SDA_PORT, I2C1_SDA_PIN, GPIO_PIN_RESET);
+		delai_bus_i2c();
+		HAL_GPIO_WritePin(I2C1_SCL_PORT, I2C1_SCL_PIN, GPIO_PIN_SET);
+		delai_bus_i2c();
+		HAL_GPIO_WritePin(I2C1_SDA_PORT, I2C1_SDA_PIN, GPIO_PIN_SET);
+		delai_bus_i2c();
+	}
+
+	return HAL_I2C_Init(&hi2c1) == HAL_OK &&
+	       HAL_I2CEx_ConfigAnalogFilter(&hi2c1, I2C_ANALOGFILTER_ENABLE) == HAL_OK &&
+	       HAL_I2CEx_ConfigDigitalFilter(&hi2c1, 0) == HAL_OK;
+}
+
+static uint8_t surveiller_bus_i2c(uint32_t maintenant)
+{
+	static uint32_t debut_blocage;
+	static uint8_t bloque;
+	static uint8_t reinit_requise;
+	if (!reinit_requise && lignes_i2c_libres() && !__HAL_I2C_GET_FLAG(&hi2c1, I2C_FLAG_BUSY)) {
+		bloque = 0;
+		return 0;
+	}
+	if (!bloque) {
+		bloque = 1;
+		debut_blocage = maintenant;
+		return 0;
+	}
+	if (maintenant - debut_blocage < (reinit_requise ? I2C1_REESSAI_MS : I2C1_BLOCAGE_MS))
+		return 0;
+
+	reinit_requise = !recuperer_bus_i2c() || !lignes_i2c_libres() ||
+	                  __HAL_I2C_GET_FLAG(&hi2c1, I2C_FLAG_BUSY);
+	debut_blocage = HAL_GetTick();
+	return 1;
 }
 
 /* USER CODE END 0 */
@@ -905,11 +994,24 @@ int main(void)
   GPIO_PinState haut_precedent = HAL_GPIO_ReadPin(BP1_GPIO_Port, BP1_Pin);
   GPIO_PinState bas_precedent = HAL_GPIO_ReadPin(BP2_GPIO_Port, BP2_Pin);
   uint8_t imu_pret = 0;
+  uint8_t echecs_imu = 0;
+  uint8_t ecran_a_initialiser = AFFICHAGE && ecran_erreur;
 
   while (1)
   {
 		traiter_commandes_uart();
 		uint32_t maintenant = HAL_GetTick();
+		if (surveiller_bus_i2c(maintenant)) {
+			imu_pret = 0;
+			imu_valide = 0;
+			echecs_imu = 0;
+			indice_config_imu = 0;
+			sonar_conversion_en_cours = 0;
+			sonar_etat = SONAR_INCONNU;
+			page_ecran = 0;
+			ecran_a_initialiser = AFFICHAGE;
+			vue_a_rafraichir = 1;
+		}
 
 		if (periode_ecoulee(maintenant, &derniere_batterie, BATTERIE_PERIODE_MS) &&
 		    HAL_ADC_Start(&hadc2) == HAL_OK) {
@@ -922,6 +1024,13 @@ int main(void)
 		if (envoyer_telemetrie) {
 			// Conserver la dernière mesure si cette lecture échoue et signaler son invalidité.
 			imu_valide = imu_pret && lire_imu(&imu);
+			if (imu_valide) {
+				echecs_imu = 0;
+			} else if (imu_pret && ++echecs_imu >= IMU_ECHECS_AVANT_RECONFIG) {
+				imu_pret = 0;
+				echecs_imu = 0;
+				indice_config_imu = 0;
+			}
 			// Capturer ensemble la magnitude et les événements de la fourche.
 			uint32_t primask = __get_PRIMASK();
 			__disable_irq();
@@ -1000,7 +1109,14 @@ int main(void)
 
 			// Une bande après chaque trame pour laisser le prochain créneau à la télémétrie.
 			if (envoyer_telemetrie) {
-				if (!page_ecran && (vue_a_rafraichir ||
+				if (ecran_a_initialiser && maintenant - dernier_affichage >= ECRAN_PERIODE_MS &&
+				    lignes_i2c_libres() &&
+				    !__HAL_I2C_GET_FLAG(&hi2c1, I2C_FLAG_BUSY)) {
+					ecran_erreur = 0;
+					ecran_a_initialiser = !u8g_Begin(&u8g) || ecran_erreur;
+					dernier_affichage = maintenant;
+				}
+				if (!ecran_a_initialiser && !page_ecran && (vue_a_rafraichir ||
 				    maintenant - dernier_affichage >= ECRAN_PERIODE_MS)) {
 					lignes_invalides = preparer_vue_ecran(vue_ecran, lignes_ecran,
 					                                      &telemetrie, &imu, imu_valide);
@@ -1183,16 +1299,17 @@ static uint8_t lire_options_profil(char *nom, Profil *candidat)
 		return 1;
 
 	int32_t gain, anticipation_max, anticipation_facteur, integrale_av, integrale_ar;
-	int32_t commande_av, commande_ar, frein;
+	// Les deux anciens champs de limite de traction restent réservés sur l'UART.
+	int32_t reserve_av, reserve_ar, frein;
 	if (!lire_champ_profil(&champ, &gain) || !lire_champ_profil(&champ, &anticipation_max) ||
 	    !lire_champ_profil(&champ, &anticipation_facteur) ||
 	    !lire_champ_profil(&champ, &integrale_av) || !lire_champ_profil(&champ, &integrale_ar) ||
-	    !lire_champ_profil(&champ, &commande_av) || !lire_champ_profil(&champ, &commande_ar) ||
+	    !lire_champ_profil(&champ, &reserve_av) || !lire_champ_profil(&champ, &reserve_ar) ||
 	    !lire_champ_profil(&champ, &frein))
 		return 0;
 	if (gain <= 0 || anticipation_facteur < 0 || anticipation_max < 0 || anticipation_max > PROFIL_MICRO ||
 	    integrale_av < 0 || integrale_av > PROFIL_MICRO || integrale_ar < 0 || integrale_ar > PROFIL_MICRO ||
-	    commande_av < 0 || commande_av > PROFIL_MICRO || commande_ar < 0 || commande_ar > PROFIL_MICRO ||
+	    reserve_av < 0 || reserve_av > PROFIL_MICRO || reserve_ar < 0 || reserve_ar > PROFIL_MICRO ||
 	    frein < -PROFIL_MICRO || frein > 0)
 		return 0;
 
@@ -1202,8 +1319,17 @@ static uint8_t lire_options_profil(char *nom, Profil *candidat)
 	     candidat->offset_arriere < -25 || candidat->offset_arriere > 25))
 		return 0;
 	if (*champ != '\0' &&
-	    (!lire_champ_profil(&champ, &candidat->fourche_filtre_us) || *champ != '\0' ||
+	    (!lire_champ_profil(&champ, &candidat->fourche_filtre_us) ||
 	     candidat->fourche_filtre_us < 1 || candidat->fourche_filtre_us > FOURCHE_FILTRE_MAX_US))
+		return 0;
+
+	if (*champ != '\0' &&
+	    (!lire_champ_profil(&champ, &candidat->vitesse_max_avant_mm_s) ||
+	     !lire_champ_profil(&champ, &candidat->vitesse_max_arriere_mm_s) || *champ != '\0' ||
+	     candidat->vitesse_max_avant_mm_s < 1 ||
+	     candidat->vitesse_max_avant_mm_s > VITESSE_MAX_AVANT_UART_MM_S ||
+	     candidat->vitesse_max_arriere_mm_s < 1 ||
+	     candidat->vitesse_max_arriere_mm_s > VITESSE_MAX_ARRIERE_UART_MM_S))
 		return 0;
 
 	candidat->gain_ki_reverse = gain / (float)PROFIL_MICRO;
@@ -1211,8 +1337,6 @@ static uint8_t lire_options_profil(char *nom, Profil *candidat)
 	candidat->anticipation_facteur = anticipation_facteur / (float)PROFIL_MICRO;
 	candidat->integrale_max_avant = integrale_av / (float)PROFIL_MICRO;
 	candidat->integrale_max_arriere = integrale_ar / (float)PROFIL_MICRO;
-	candidat->commande_max_avant = commande_av / (float)PROFIL_MICRO;
-	candidat->commande_max_arriere = commande_ar / (float)PROFIL_MICRO;
 	candidat->frein = frein / (float)PROFIL_MICRO;
 	return 1;
 }
@@ -1308,8 +1432,13 @@ static void traiter_commandes_uart(void)
 		    HAL_GetTick() - trame.reception_ms >= profil.watchdog_ms)
 			continue;
 
+		vitesse -= COMMANDE_VITESSE_OFFSET;
+		if (vitesse > profil.vitesse_max_avant_mm_s)
+			vitesse = profil.vitesse_max_avant_mm_s;
+		if (vitesse < -profil.vitesse_max_arriere_mm_s)
+			vitesse = -profil.vitesse_max_arriere_mm_s;
 		__disable_irq();
-		vitesse_consigne_mm_s = vitesse - COMMANDE_VITESSE_OFFSET;
+		vitesse_consigne_mm_s = vitesse;
 		direction_consigne_deg = direction - 90;
 		commande_reception_ms = trame.reception_ms;
 		commande_active = 1;
@@ -1506,7 +1635,6 @@ static void piloter_esc(float consigne, float mesure, uint8_t arret_confirme,
 			recul_a_desarmer = 1;
 	} else if ((etat == ESC_AVANT && consigne > 0.0f) ||
 	           (etat == ESC_ARRIERE && consigne < 0.0f)) {
-		float borne = etat == ESC_ARRIERE ? profil.commande_max_arriere : profil.commande_max_avant;
 		float borne_i = etat == ESC_ARRIERE ? profil.integrale_max_arriere : profil.integrale_max_avant;
 		float cible = fabsf(consigne);
 		float erreur = cible - mesure;
@@ -1521,13 +1649,13 @@ static void piloter_esc(float consigne, float mesure, uint8_t arret_confirme,
 		float integrale = integrale_pi;
 		float demande = commande_sans_integrale + integrale;
 		// Bloquer l’accumulation vers une saturation et autoriser la désaturation.
-		if (!((demande >= borne && increment > 0.0f) ||
+		if (!((demande >= 1.0f && increment > 0.0f) ||
 		      (demande <= 0.0f && increment < 0.0f))) {
 			integrale = fmaxf(-borne_i, fminf(borne_i, integrale + increment));
 			integrale_pi = integrale;
 		}
 		erreur_precedente = erreur;
-		sortie = fmaxf(0.0f, fminf(borne, commande_sans_integrale + integrale));
+		sortie = fmaxf(0.0f, fminf(1.0f, commande_sans_integrale + integrale));
 		if (sortie > 0.0f) {
 			int8_t sens_engage = etat == ESC_ARRIERE ? -1 : 1;
 			if (sens_traction != 0 && sens_engage != sens_traction) {
