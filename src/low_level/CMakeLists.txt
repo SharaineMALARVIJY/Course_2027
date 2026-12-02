@@ -11,7 +11,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   DEPENDENCIES geometry_msgs std_msgs
 )
 
-install(PROGRAMS low_level/stm32_uart_bridge.py DESTINATION lib/${PROJECT_NAME} RENAME stm32_uart_bridge)
+install(PROGRAMS low_level/bridge_stm32.py DESTINATION lib/${PROJECT_NAME} RENAME stm32_uart_bridge)
 install(PROGRAMS low_level/odom.py DESTINATION lib/${PROJECT_NAME} RENAME odom)
 install(DIRECTORY config launch DESTINATION share/${PROJECT_NAME})
 
