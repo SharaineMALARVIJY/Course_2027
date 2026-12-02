@@ -73,7 +73,7 @@ port_serie = s.Serial(port='/dev/ttyACM0', baudrate=115200, bytesize=8, parity='
 
 class NoeudCommande(Node):
     def __init__(self):
-        super().__init__('stm32_uart_bridge')
+        super().__init__('bridge_stm32')
         # écriture
         # Un fragment peut subsister si le bridge précédent s’est arrêté pendant une écriture.
         self._resynchroniser_ecriture = True
@@ -96,7 +96,7 @@ class NoeudCommande(Node):
         if not fichier.is_file():
             raise SystemExit(f"Profil {nom_profil!r} introuvable : {fichier}")
 
-        parametres = parameter_dict_from_yaml_file(str(fichier), target_nodes=['stm32_uart_bridge'])
+        parametres = parameter_dict_from_yaml_file(str(fichier), target_nodes=['bridge_stm32'])
         for nom, defaut in PROFIL_DEFAUT.items():
             champ = parametres.get(nom)
             # Un ancien YAML peut encore définir un offset commun aux deux sens.

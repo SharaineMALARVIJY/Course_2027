@@ -69,8 +69,12 @@ absolu.
 
 ## Mise à jour du code sur la voiture
 
-Dans un terminal distant, vérifier que le clone est propre, puis récupérer
-les commits de la branche avant de relancer les nœuds.
+Préparer et committer les changements sur l’ordinateur de développement,
+puis publier la branche. Sur la Pi, vérifier que le clone est propre et
+récupérer les commits avant de reconstruire et de relancer les nœuds.
+Si une calibration met à jour le profil sur la Pi, reporter la valeur
+validée dans le profil source sur l’ordinateur et la publier avant la
+prochaine mise à jour.
 
 ```sh
 cd ~/ros2_ws
@@ -137,9 +141,10 @@ ros2 run low_level bridge_stm32.py --ros-args -p profil:=Sorbonne1
 ```
 
 L’exécutable s’appelle `bridge_stm32.py`. Le nom du nœud ROS est
-`stm32_uart_bridge`, utilisé pour les paramètres et le profil acquitté
-sur `/stm32_uart_bridge/profil_applique`. Ce sujet conserve le dernier
-profil confirmé pour les abonnés qui démarrent plus tard.
+`bridge_stm32`. Les paramètres sont accessibles sous `/bridge_stm32`
+et le profil STM32 confirmé est publié sur `/bridge_stm32/profil_applique`,
+y compris pour les abonnés qui démarrent plus tard. Les profils YAML
+utilisent la clé de premier niveau `bridge_stm32`.
 
 Le paramètre de lancement `profil` vaut `Sorbonne1` par défaut. Le bridge
 charge [`config/sorbonne1.yaml`](config/sorbonne1.yaml) depuis le répertoire
@@ -172,8 +177,8 @@ ros2 topic hz /stm32
   la lecture contient déjà un échantillon valide plus récent.
 
 ```sh
-ros2 param set /stm32_uart_bridge publication_hz 20
-ros2 param set /stm32_uart_bridge publication_hz 40
+ros2 param set /bridge_stm32 publication_hz 20
+ros2 param set /bridge_stm32 publication_hz 40
 ```
 
 Le réglage peut être modifié pendant que le bridge tourne. Le STM32
@@ -276,10 +281,10 @@ de `/stm32` restent identiques.
 À l’arrêt, on peut modifier un champ à la demande :
 
 ```sh
-ros2 param set /stm32_uart_bridge kp 0.060
-ros2 param set /stm32_uart_bridge fourche_filtre_us 20
-ros2 param set /stm32_uart_bridge sonar_actif true
-ros2 param set /stm32_uart_bridge sonar_actif false
+ros2 param set /bridge_stm32 kp 0.060
+ros2 param set /bridge_stm32 fourche_filtre_us 20
+ros2 param set /bridge_stm32 sonar_actif true
+ros2 param set /bridge_stm32 sonar_actif false
 ```
 
 Le bridge renvoie le profil entier. La mise à jour du paramètre ROS est

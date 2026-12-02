@@ -36,7 +36,7 @@ def entree_yaml(mapping, nom):
 def yaml_avec_offset(texte, champ, offset):
     """Mettre à jour uniquement l'offset, en conservant la mise en forme du profil."""
     document = yaml.compose(texte, Loader=yaml.SafeLoader)
-    noeud = entree_yaml(document, 'stm32_uart_bridge')
+    noeud = entree_yaml(document, 'bridge_stm32')
     parametres = entree_yaml(noeud, 'ros__parameters')
     valeur = entree_yaml(parametres, champ)
     if valeur is not None:
@@ -134,7 +134,7 @@ class CalibrationDirection(EssaiPropulsion):
         self.rotation_rad = 0.0
         self.distance_mesuree = 0.0
         self.modifier_profil = self.create_client(
-            SetParametersAtomically, '/stm32_uart_bridge/set_parameters_atomically'
+            SetParametersAtomically, '/bridge_stm32/set_parameters_atomically'
         )
 
     def reserve_arret(self, vitesse, sens):

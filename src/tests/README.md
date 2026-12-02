@@ -3,7 +3,7 @@
 Le nœud `propulsion` exécute un palier rectiligne de vitesse signée. Il attend un
 armement explicite et se termine après le suivi de l'arrêt. Relancer le nœud
 pour chaque passage. À l'armement, le véhicule doit être immobile, le bridge
-doit avoir confirmé le profil via `/stm32_uart_bridge/profil_applique` et
+doit avoir confirmé le profil via `/bridge_stm32/profil_applique` et
 aucun autre nœud (téléopération comprise) ne doit publier sur `/cmd_ackermann`.
 
 Calibrer les offsets de direction avant les gains de propulsion.
@@ -83,5 +83,5 @@ et l'erreur en régime établi. Pour conserver également les scans bruts
 et les messages ROS, lancer avant le passage :
 
 ```sh
-ros2 bag record /cmd_ackermann /stm32 /scan /stm32_uart_bridge/profil_applique
+ros2 bag record /cmd_ackermann /stm32 /scan /bridge_stm32/profil_applique
 ```

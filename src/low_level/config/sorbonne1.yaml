@@ -1,4 +1,4 @@
-stm32_uart_bridge:
+bridge_stm32:
   ros__parameters:
     nom_affiche: "-Sorbonne1 2027-"
     direction_centre_deg: 0

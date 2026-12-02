@@ -108,7 +108,7 @@ class EssaiPropulsion(Node):
             LaserScan, p['topic_scan'], self.scan,
             QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT),
         )
-        self.topic_profil = '/stm32_uart_bridge/profil_applique'
+        self.topic_profil = '/bridge_stm32/profil_applique'
         self.create_subscription(
             String, self.topic_profil, self.profil_recu,
             QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL),

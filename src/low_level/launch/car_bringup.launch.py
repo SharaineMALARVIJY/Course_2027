@@ -25,7 +25,7 @@ def generate_launch_description():
         package='low_level',
         executable='bridge_stm32.py',
         # Le nom ROS reste celui du schéma YAML et des services de calibration.
-        name='stm32_uart_bridge',
+        name='bridge_stm32',
         output='screen',
         emulate_tty=True,
     )
