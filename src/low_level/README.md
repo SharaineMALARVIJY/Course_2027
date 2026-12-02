@@ -178,7 +178,7 @@ du timer.
 La télémétrie UART utilise des entiers séparés par des virgules.
 
 ```text
-t,vitesse_mm_s,batterie_mv,qx_q14,qy_q14,qz_q14,qw_q14,gyro_z_brut,ax_brut,ay_brut,imu_valide,distance_mm,distance_valide,vitesse_valide\r\n
+t,vitesse_mm_s,batterie_mv,qx_q14,qy_q14,qz_q14,qw_q14,gyro_z_brut,ax_brut,ay_brut,imu_valide,distance_mm,distance_valide,vitesse_signee_imu\r\n
 ```
 
 Le quaternion UART utilise le format signé Q14, avec un point égal à
@@ -195,7 +195,7 @@ La même rotation est appliquée au quaternion.
 | --- | --- |
 | `header` | Horodatage à la réception et repère du châssis |
 | `speed_m_s` | Vitesse en m/s. La fourche fournit la magnitude et l’IMU estime le signe, avec repli sur l’ESC. |
-| `speed_valid` | Booléen. Vrai à l’arrêt confirmé ou lorsque le signe provient de l’IMU. |
+| `speed_imu_signed` | Booléen. Vrai lorsque l’IMU a établi le signe du mouvement. Faux à l’arrêt ou si le signe IMU est indéterminé. |
 | `battery_mv` | mV |
 | `orientation` | Quaternion X, Y, Z, W |
 | `yaw_deg` | Degrés, calculé à partir du quaternion |
@@ -297,7 +297,8 @@ courante. Les boutons servent uniquement à la navigation.
 | Direction | Centre, offset et butées du profil chargé |
 | Diagnostic vitesse (temporaire) | Magnitude de la fourche, source du signe et arrêt confirmé |
 
-Le `x` à droite de la vitesse correspond à `speed_valid=false`. Sur
+Le `x` à droite de la vitesse indique que le véhicule bouge et que
+`speed_imu_signed=false`. À l’arrêt, le signe ne s’applique pas. Sur
 la page Capteurs, le `x` du sonar correspond à `range_valid=false` et
 les trois marques IMU à `imu_valid=false`. Quand le sonar est désactivé,
 la ligne affiche `disabled` avec le `x`. Le firmware prépare uniquement
@@ -347,14 +348,23 @@ nécessaires pour attribuer cette pointe.
 ## Signe de la vitesse
 
 La fourche optique fournit la valeur absolue de la vitesse. Au départ,
-le STM32 estime le sens en intégrant brièvement l’accélération
-longitudinale de l’IMU, corrigée de son biais, pendant que la fourche
-détecte le mouvement. Une fois établi, ce sens est conservé jusqu’au
-prochain arrêt confirmé. Chaque arrêt confirmé remet l’intégration à
-zéro. Le biais est ensuite ajusté à l’arrêt à partir des mesures stables.
+le STM32 estime le sens avec une intégration courte de l’accélération
+longitudinale corrigée de son biais et avec la cohérence entre cette
+accélération et les variations des intervalles de la fourche. L’estimation
+dispose de 900 ms après le début du mouvement. Pendant une poussée lente,
+le signe et la télémétrie utilisent un seuil de 220 ms sans front pour
+confirmer l’arrêt. La magnitude issue de la dernière paire de fronts
+est alors limitée par le temps écoulé depuis le dernier front.
+
+L’intégration est remise à zéro à l’arrêt et entre les sens de
+traction. Le biais est ajusté à l’arrêt à partir des mesures stables.
+Le critère d’arrêt et la mesure de vitesse utilisés par la boucle
+d’asservissement ESC conservent leurs temporisations propres.
 
 Pendant une transition ESC, l’IMU conserve un sens déjà établi et
-attend la fin de la transition pour en acquérir un nouveau. Si le
+attend la fin de la transition pour en acquérir un nouveau. Après
+un changement de sens de traction, deux nouveaux fronts sont requis
+pour calculer la première magnitude dans le nouveau sens. Si le
 sens IMU est indéterminé, le signe publié suit le dernier sens de
 traction de l’ESC. Le freinage avant conserve le signe positif et
 la décélération arrière conserve le signe négatif. Si aucun sens
@@ -364,7 +374,7 @@ par la fourche.
 Sur la page principale, un `x` à droite de la vitesse indique que
 le signe IMU est indéterminé, y compris lorsque le repli ESC
 fournit le signe publié. Le `x` couvre les deux cas, repli ESC
-et magnitude seule, avec `speed_valid=false` dans les deux cas.
+et magnitude seule, avec `speed_imu_signed=false` dans les deux cas.
 
 Avant la révision 1, les poussées manuelles ont confirmé les deux
 signes. L’essai au sol à ±0,250 m/s a confirmé le passage par zéro avant chaque
@@ -422,3 +432,26 @@ un watchdog réglé à 2 s. L’UART a été mesuré à 39,87 Hz.
 
 Les libellés des pages Asservissement, Réglages PI et ESC / Sécurité
 ont été confirmés lisibles sur l’écran de Sorbonne1.
+
+
+## Révision 3
+
+Le dernier champ de la trame conserve sa position. En ROS, il s’appelle
+désormais `speed_imu_signed`. Reconstruire `low_level` et les abonnés
+compilés qui utilisent cette interface. La valeur `speed_m_s` continue
+d’être publiée indépendamment de ce champ. Le repli ESC permet de
+signer la vitesse des roues quand elles tournent hors sol.
+
+Sur le jeu de quatre poussées manuelles utilisé pour comparer les
+estimateurs, les quatre sens attendus ont été retrouvés. Le nombre de
+trames sans signe entre le premier et le dernier front des poussées
+est passé de 41 à 35. Cette comparaison a été faite par rejeu des
+mêmes captures.
+
+La validation sur Sorbonne1 a ensuite confirmé les deux signes IMU
+pendant des poussées lentes au sol. Un départ sans preuve suffisante
+reste indécis. Lors du dernier essai motorisé à ±0,250 m/s, le premier
+recul a été publié après 781 ms et le retour avant après 405 ms.
+La vitesse est passée par zéro dans les deux transitions et au
+neutre final. La trame UART normale a été vérifiée à 39,88 Hz
+après retrait du firmware de diagnostic.

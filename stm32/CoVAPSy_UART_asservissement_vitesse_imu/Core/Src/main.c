@@ -34,6 +34,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <math.h>
+#include <stdlib.h>
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -63,11 +64,18 @@
 	.integrale_max_avant = 1.0f, .integrale_max_arriere = 0.30f, \
 	.commande_max_avant = 1.0f, .commande_max_arriere = 0.30f, .frein = -1.0f
 #define SENS_FOND_IMU_MS 250U
-#define SENS_FENETRE_DEPART_MS 200U
+#define SENS_REPOS_FOURCHE_US 220000U
+#define SENS_FENETRE_DEPART_MS 900U
 #define SENS_ECHANTILLON_MAX_MS 60U
-#define SENS_BRUIT_ACCEL_M_S2 0.10f
-#define SENS_BIAIS_ACCEL_M_S2 0.20f
+#define SENS_BRUIT_ACCEL_M_S2 0.08f
+#define SENS_BIAIS_ACCEL_M_S2 0.15f
 #define SENS_IMPULSION_MIN_M_S 0.018f
+#define SENS_VARIATION_IMU_MIN_M_S 0.004f
+#define SENS_VARIATION_FOURCHE_MIN_MM_S 8
+#define SENS_GAIN_FOURCHE_DEPART_MM_S 55
+#define SENS_IMPULSION_DEPART_MIN_M_S 0.014f
+#define SENS_IMPULSION_RECENTE_MIN_M_S 0.008f
+#define DISTANCE_FRONT_MM_US (DISTANCE_1_TOUR_AXE_TRANSMISSION_MM * 1000000U / 16U)
 #define BATTERIE_PERIODE_MS 200U
 #define ECRAN_PERIODE_MS 250U
 #define IMU_CONFIG_PERIODE_MS 25U
@@ -251,8 +259,9 @@ float echelon_consigne_m_s = 2;
 float echelon_commande = 0.0;
 volatile float commande;
 static volatile uint8_t front_fourche;
-static volatile uint8_t fourche_en_mouvement;
-static volatile uint32_t arrets_fourche;
+static volatile uint32_t dernier_front_fourche_us;
+static volatile uint32_t intervalle_fourche_us;
+static volatile uint32_t fronts_fourche;
 uint32_t i;
 uint8_t temp;
 static u8g_t u8g;
@@ -262,6 +271,8 @@ static int8_t sens_traction;
 // Repli télémétrique limité au mouvement en cours, effacé à l’arrêt confirmé.
 static volatile int8_t sens_repli_esc;
 static volatile uint8_t transition_sens_esc;
+static volatile uint8_t reprise_fourche_esc;
+static volatile uint32_t premier_front_reprise_esc;
 static volatile float integrale_pi;
 typedef enum {
 	ESC_NEUTRE,
@@ -457,43 +468,57 @@ static uint8_t lire_imu(MesureImu *mesure)
 }
 
 typedef struct {
-	uint32_t arrets_observes, debut_phase, dernier_echantillon;
-	float biais, impulsion;
-	int8_t sens;
-	uint8_t roulait, imu_precedente_valide;
+	uint32_t debut_phase, dernier_echantillon, fronts_observes;
+	float biais, impulsion, variation_imu, variation_depart;
+	int32_t vitesse_front_precedent, vitesse_premiere_paire;
+	int8_t sens, accords;
+	uint8_t roulait, imu_precedente_valide, transition_precedente;
 } EstimationSens;
 
+static uint8_t actualiser_phase_sens(EstimationSens *estimation, uint32_t maintenant,
+                                     uint8_t roule, uint8_t transition_esc)
+{
+	uint8_t nouveau_depart_esc = !transition_esc && estimation->transition_precedente;
+	estimation->transition_precedente = transition_esc;
+	if (roule != estimation->roulait || nouveau_depart_esc) {
+		estimation->roulait = roule;
+		estimation->debut_phase = maintenant;
+		if (!roule || nouveau_depart_esc) {
+			float biais = estimation->biais;
+			*estimation = (EstimationSens){
+				.debut_phase = maintenant,
+				.dernier_echantillon = maintenant,
+				.biais = biais,
+				.roulait = roule,
+				.transition_precedente = transition_esc,
+			};
+		}
+	}
+	return nouveau_depart_esc;
+}
+
 static int8_t actualiser_sens(EstimationSens *estimation, uint32_t maintenant,
-                              uint32_t arrets, uint8_t roule, int32_t magnitude,
+                              uint32_t fronts, uint8_t roule, int32_t vitesse_front,
                               uint8_t transition_esc, uint8_t imu_valide, int32_t accel_x_brut)
 {
 	uint32_t intervalle = maintenant - estimation->dernier_echantillon;
 	estimation->dernier_echantillon = maintenant;
-	// Le compteur permet de voir un arrêt même si la fourche repart entre deux lectures IMU.
-	if (arrets != estimation->arrets_observes) {
-		estimation->arrets_observes = arrets;
-		estimation->sens = 0;
-		estimation->impulsion = 0.0f;
-		estimation->imu_precedente_valide = 0;
-		estimation->roulait = 0;
-		estimation->debut_phase = maintenant;
-	}
-	if (roule != estimation->roulait) {
-		estimation->roulait = roule;
-		estimation->debut_phase = maintenant;
-	}
-	// Un sens acquis reste valable jusqu'à l'arrêt, même pendant le freinage.
+	if (actualiser_phase_sens(estimation, maintenant, roule, transition_esc))
+		estimation->fronts_observes = fronts;
+
+	// Un sens acquis reste valable jusqu'à l’arrêt optique ou au nouvel engagement de l’ESC.
 	if (estimation->sens != 0)
 		return estimation->sens;
 	if (transition_esc) {
-		// Un à-coup de freinage après un zéro de la fourche ne constitue pas un départ.
+		// Écarter les à-coups de freinage et du passage au neutre.
 		estimation->impulsion = 0.0f;
+		estimation->variation_imu = 0.0f;
+		estimation->variation_depart = 0.0f;
+		estimation->vitesse_premiere_paire = 0;
 		estimation->imu_precedente_valide = 0;
-		estimation->debut_phase = maintenant;
 		return 0;
 	}
 	uint32_t duree_phase = maintenant - estimation->debut_phase;
-	// Passé le départ, une accélération peut provenir du freinage ou d’un changement d’allure.
 	if (roule && duree_phase >= SENS_FENETRE_DEPART_MS)
 		return 0;
 
@@ -502,20 +527,61 @@ static int8_t actualiser_sens(EstimationSens *estimation, uint32_t maintenant,
 	estimation->imu_precedente_valide = imu_valide;
 	if (!intervalle_valide) {
 		estimation->impulsion = 0.0f;
+		estimation->variation_imu = 0.0f;
+		estimation->accords = 0;
+		estimation->variation_depart = 0.0f;
+		estimation->vitesse_front_precedent = 0;
+		estimation->vitesse_premiere_paire = 0;
 		return 0;
 	}
 
 	float accel = (float)accel_x_brut * 0.01f - estimation->biais;
-	if (!roule) {
-		// Oublier progressivement une secousse qui ne fait pas tourner la fourche.
-		estimation->impulsion *= 1.0f - 0.006f * intervalle;
-		if (duree_phase >= SENS_FOND_IMU_MS && fabsf(accel) <= SENS_BIAIS_ACCEL_M_S2)
-			estimation->biais += accel * 0.0625f;
+	// Une impulsion ancienne ne doit pas décider du signe après un nouvel à-coup.
+	estimation->impulsion *= 1.0f - 0.004f * intervalle;
+	if (!roule && duree_phase >= SENS_FOND_IMU_MS && fabsf(accel) <= SENS_BIAIS_ACCEL_M_S2)
+		estimation->biais += accel * 0.0625f;
+	if (fabsf(accel) >= SENS_BRUIT_ACCEL_M_S2) {
+		float dv = accel * (0.001f * intervalle);
+		estimation->impulsion += dv;
+		if (roule) {
+			estimation->variation_imu += dv;
+			if (estimation->vitesse_premiere_paire > 0)
+				estimation->variation_depart += dv;
+		}
 	}
-	if (fabsf(accel) >= SENS_BRUIT_ACCEL_M_S2)
-		estimation->impulsion += accel * (0.001f * intervalle);
-	if (roule && magnitude > 0 && fabsf(estimation->impulsion) >= SENS_IMPULSION_MIN_M_S)
-		estimation->sens = estimation->impulsion < 0.0f ? -1 : 1;
+	if (!roule || fronts == estimation->fronts_observes)
+		return 0;
+
+	estimation->fronts_observes = fronts;
+	int32_t precedent = estimation->vitesse_front_precedent;
+	float variation_imu = estimation->variation_imu;
+	estimation->variation_imu = 0.0f;
+	estimation->vitesse_front_precedent = vitesse_front;
+	if (vitesse_front == 0)
+		return 0;
+	if (estimation->vitesse_premiere_paire == 0)
+		estimation->vitesse_premiere_paire = vitesse_front;
+
+	int32_t variation_fourche = vitesse_front - precedent;
+	if (precedent > 0 && labs(variation_fourche) >= SENS_VARIATION_FOURCHE_MIN_MM_S &&
+	    fabsf(variation_imu) >= SENS_VARIATION_IMU_MIN_M_S) {
+		// Un ralentissement inverse le signe de Δ|v| comme celui de l’accélération.
+		estimation->accords += (variation_fourche < 0) == (variation_imu < 0.0f) ? 1 : -1;
+	}
+	int8_t sens_impulsion = estimation->impulsion < 0.0f ? -1 : 1;
+	if (abs(estimation->accords) >= 2)
+		estimation->sens = estimation->accords < 0 ? -1 : 1;
+	else if (variation_fourche >= SENS_VARIATION_FOURCHE_MIN_MM_S &&
+	         variation_imu * sens_impulsion >= SENS_VARIATION_IMU_MIN_M_S &&
+	         fabsf(estimation->impulsion) >= SENS_IMPULSION_MIN_M_S &&
+	         estimation->accords == sens_impulsion)
+		estimation->sens = sens_impulsion;
+	else if (vitesse_front - estimation->vitesse_premiere_paire >= SENS_GAIN_FOURCHE_DEPART_MM_S &&
+	         estimation->variation_depart * sens_impulsion >= SENS_IMPULSION_DEPART_MIN_M_S &&
+	         fabsf(estimation->impulsion) >= SENS_IMPULSION_RECENTE_MIN_M_S &&
+	         estimation->accords * sens_impulsion >= 0)
+		// Un départ lent fournit souvent plus d’information sur plusieurs fronts.
+		estimation->sens = sens_impulsion;
 	return estimation->sens;
 }
 
@@ -549,7 +615,7 @@ typedef enum {
 typedef struct {
 	int32_t vitesse, magnitude;
 	uint32_t distance_mm;
-	uint8_t vitesse_valide, distance_valide, arret_fourche;
+	uint8_t signe_imu, distance_valide, arret_fourche;
 	const char *source_signe;
 } TelemetrieEcran;
 
@@ -572,7 +638,7 @@ static uint8_t preparer_vue_ecran(VueEcran vue, char lignes[5][32],
 		formater_milli(lignes[2], sizeof lignes[2], "Cible : ", vitesse_consigne_mm_s * commande_active, "m/s");
 		formater_milli(lignes[3], sizeof lignes[3], "Vbat : ", tensionBatterie, "V");
 		snprintf(lignes[4], sizeof lignes[4], "ESC : %s", noms_esc[etat]);
-		return mesure->vitesse_valide ? 0 : 1U << 1;
+		return mesure->arret_fourche || mesure->signe_imu ? 0 : 1U << 1;
 	}
 	case ECRAN_CAPTEURS:
 		snprintf(lignes[0], sizeof lignes[0], "Capteurs");
@@ -804,7 +870,7 @@ int main(void)
   uint32_t dernier_affichage = debut - ECRAN_PERIODE_MS;
   MesureImu imu = {.qw = IMU_QUATERNION_ECHELLE};
   uint8_t imu_valide = 0;
-  TelemetrieEcran telemetrie = {.vitesse_valide = 1, .arret_fourche = 1, .source_signe = "-"};
+  TelemetrieEcran telemetrie = {.arret_fourche = 1, .source_signe = "-"};
   EstimationSens estimation = {.debut_phase = debut, .dernier_echantillon = debut};
   char lignes_ecran[5][32];
   uint8_t page_ecran = 0;
@@ -835,19 +901,34 @@ int main(void)
 			uint32_t primask = __get_PRIMASK();
 			__disable_irq();
 			int32_t magnitude = vitesse_mesuree_mm_s;
-			uint8_t roule = fourche_en_mouvement;
-			uint32_t arrets = arrets_fourche;
+			uint32_t fronts = fronts_fourche;
+			uint32_t intervalle_front = intervalle_fourche_us;
+			uint32_t age_front = __HAL_TIM_GET_COUNTER(&htim2) - dernier_front_fourche_us;
 			int8_t sens_esc = sens_repli_esc;
 			uint8_t transition_esc = transition_sens_esc;
+			uint8_t nouvelle_paire = !reprise_fourche_esc ||
+			                         fronts - premier_front_reprise_esc >= 2U;
 			__set_PRIMASK(primask);
-			int8_t sens = actualiser_sens(&estimation, HAL_GetTick(), arrets, roule, magnitude,
+			// La fourche peut rester muette plus de 60 ms pendant une poussée lente.
+			uint8_t roule = nouvelle_paire && fronts != 0 && age_front < SENS_REPOS_FOURCHE_US;
+			int32_t vitesse_front = roule && intervalle_front ? DISTANCE_FRONT_MM_US / intervalle_front : 0;
+			// Après une inversion, aucune paire n'est encore exploitable dans le nouveau sens.
+			if (!roule)
+				magnitude = 0;
+			if (roule && magnitude == 0 && intervalle_front != 0) {
+				// À basse vitesse, déduire la magnitude de la dernière paire et borner
+				// son maintien par le temps écoulé depuis le dernier front.
+				uint32_t periode = intervalle_front > age_front ? intervalle_front : age_front;
+				magnitude = DISTANCE_FRONT_MM_US / periode;
+			}
+			int8_t sens = actualiser_sens(&estimation, HAL_GetTick(), fronts, roule, vitesse_front,
 			                              transition_esc, imu_valide, imu.accel_x_brut);
 			int8_t sens_publie = sens != 0 ? sens : sens_esc;
 			telemetrie = (TelemetrieEcran){
 				.vitesse = sens_publie < 0 ? -magnitude : magnitude,
 				.magnitude = magnitude,
 				.distance_mm = sonar_distance_mm,
-				.vitesse_valide = !roule || sens != 0,
+				.signe_imu = roule && sens != 0,
 				.distance_valide = profil.sonar_actif && sonar_etat == SONAR_VALIDE,
 				.arret_fourche = !roule,
 				.source_signe = !roule ? "-" : sens != 0 ? "IMU" : sens_esc != 0 ? "ESC" : "?"
@@ -865,7 +946,7 @@ int main(void)
 			                        (long)imu.accel_x_brut, (long)imu.accel_y_brut,
 			                        (unsigned int)imu_valide, (unsigned long)telemetrie.distance_mm,
 			                        (unsigned int)telemetrie.distance_valide,
-			                        (unsigned int)telemetrie.vitesse_valide);
+			                        (unsigned int)telemetrie.signe_imu);
 			HAL_UART_Transmit_IT(&huart2, (uint8_t *)trame, longueur);
 		}
 
@@ -1235,8 +1316,11 @@ void HAL_TIM_IC_CaptureCallback(TIM_HandleTypeDef* htim)
 	if((mesure_us-mesure_precedente_us) >= 300) //si mesure cohérente (pas un glitch):
 	{
 		front_fourche = 1;
-		fourche_en_mouvement = 1;
-		if (mesure_us - mesure_precedente_us > 100000U) //cas d'un nouveau départ
+		uint32_t intervalle = mesure_us - mesure_precedente_us;
+		intervalle_fourche_us = fronts_fourche != 0 && intervalle < SENS_REPOS_FOURCHE_US ? intervalle : 0;
+		dernier_front_fourche_us = mesure_us;
+		++fronts_fourche;
+		if (intervalle > 100000U) //cas d'un nouveau départ
 		{
 			for(indice=0;indice<16;indice++)
 			{
@@ -1266,7 +1350,8 @@ void HAL_TIM_IC_CaptureCallback(TIM_HandleTypeDef* htim)
 	//HAL_GPIO_WritePin(LED1_GPIO_Port, LED1_Pin,0);
 }
 
-static void piloter_esc(float consigne, float mesure, uint8_t arret_confirme, uint32_t maintenant)
+static void piloter_esc(float consigne, float mesure, uint8_t arret_confirme,
+                        uint8_t repos_fourche, uint32_t maintenant)
 {
 	static EtatEsc etat = ESC_NEUTRE;
 	static uint32_t debut_etat;
@@ -1340,7 +1425,7 @@ static void piloter_esc(float consigne, float mesure, uint8_t arret_confirme, ui
 	transition_sens_esc = etat == ESC_FREIN_AVANT || etat == ESC_ARMEMENT_ARRIERE ||
 	                      etat == ESC_ATTENTE_AVANT || etat == ESC_ATTENTE_ARRIERE;
 	// Garder le sens précédent à travers un zéro transitoire pendant l’inversion.
-	if (arret_confirme && !transition_sens_esc)
+	if (!transition_sens_esc && repos_fourche)
 		sens_repli_esc = 0;
 	if (etat == ESC_FREIN_AVANT) {
 		// Échelle dédiée : -1 reproduit le frein historique à 1000 µs.
@@ -1369,7 +1454,12 @@ static void piloter_esc(float consigne, float mesure, uint8_t arret_confirme, ui
 		erreur_precedente = erreur;
 		sortie = fmaxf(0.0f, fminf(borne, commande_sans_integrale + integrale));
 		if (sortie > 0.0f) {
-			sens_traction = etat == ESC_ARRIERE ? -1 : 1;
+			int8_t sens_engage = etat == ESC_ARRIERE ? -1 : 1;
+			if (sens_traction != 0 && sens_engage != sens_traction) {
+				premier_front_reprise_esc = fronts_fourche;
+				reprise_fourche_esc = 1;
+			}
+			sens_traction = sens_engage;
 			sens_repli_esc = sens_traction;
 		}
 		if (etat == ESC_ARRIERE)
@@ -1405,11 +1495,11 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef* htim)
 		vitesse_mesuree_m_s = 0.0f;
 		vitesse_mesuree_mm_s = 0;
 	}
-	if (cycles_sans_front >= 3 && fourche_en_mouvement) {
-		fourche_en_mouvement = 0;
-		++arrets_fourche;
-	}
+	if (reprise_fourche_esc && fronts_fourche - premier_front_reprise_esc >= 2U)
+		reprise_fourche_esc = 0;
 	float mesure = vitesse_mesuree_m_s;
+	uint8_t repos_fourche = fronts_fourche == 0 ||
+	                        __HAL_TIM_GET_COUNTER(&htim2) - dernier_front_fourche_us >= SENS_REPOS_FOURCHE_US;
 	__set_PRIMASK(primask);
 
 	// Le troisième cycle sans front confirme le zéro du deuxième pendant 20 ms.
@@ -1418,7 +1508,7 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef* htim)
 		commande_active = 0;
 	int32_t direction_deg = commande_active ? direction_consigne_deg : 0;
 	vitesse_consigne_m_s = commande_active ? vitesse_consigne_mm_s / 1000.0f : 0.0f;
-	piloter_esc(vitesse_consigne_m_s, mesure, cycles_sans_front >= 3, maintenant);
+	piloter_esc(vitesse_consigne_m_s, mesure, cycles_sans_front >= 3, repos_fourche, maintenant);
 
 	////////////////////Direction////////////////////
 	if (DIR_TYPE == 'A') {
