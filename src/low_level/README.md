@@ -459,7 +459,7 @@ mêmes captures.
 
 La validation sur Sorbonne1 a ensuite confirmé les deux signes IMU
 pendant des poussées lentes au sol. Un départ sans preuve suffisante
-reste indécis. Lors du dernier essai motorisé à ±0,250 m/s, le premier
+reste indécis. Lors d’un essai motorisé à ±0,250 m/s, le premier
 recul a été publié après 781 ms et le retour avant après 405 ms.
 La vitesse est passée par zéro dans les deux transitions et au
 neutre final. La trame UART normale a été vérifiée à 39,88 Hz
@@ -471,3 +471,10 @@ initiales laissées indécises. Après filtrage des vibrations, deux
 cycles roues en l’air à ±0,250 m/s ont publié les deux signes de
 repli ESC sans confirmation IMU pendant le mouvement. Au neutre
 final, la vitesse était nulle et le booléen vrai.
+
+Sous propulsion au sol, les changements brusques de consigne et les
+inversions avant → arrière → avant à ±0,250 m/s ont conservé un signe
+cohérent avec le déplacement observé, quelle que soit la valeur du
+booléen. Une demande de recul annulée après 120 ms a conservé une
+vitesse positive pendant le freinage et la reprise avant. L’arrêt
+final a été publié à 0 m/s avec `speed_sign_confirmed=true`.

@@ -64,7 +64,7 @@
 	.integrale_max_avant = 1.0f, .integrale_max_arriere = 0.30f, \
 	.commande_max_avant = 1.0f, .commande_max_arriere = 0.30f, .frein = -1.0f
 #define SENS_FOND_IMU_MS 250U
-#define SENS_REPOS_FOURCHE_US 220000U
+#define SENS_REPOS_FOURCHE_US 220000U // Horizon de la telemetrie, distinct de la detection d'arret de TIM6.
 #define SENS_FENETRE_DEPART_MS 900U
 #define SENS_ECHANTILLON_MAX_MS 60U
 #define SENS_BRUIT_ACCEL_M_S2 0.08f
@@ -926,6 +926,7 @@ int main(void)
 			uint32_t age_front = __HAL_TIM_GET_COUNTER(&htim2) - dernier_front_fourche_us;
 			int8_t sens_esc = sens_repli_esc;
 			uint8_t transition_esc = transition_sens_esc;
+			// Les deux fronts doivent appartenir au nouvel engagement ESC.
 			uint8_t nouvelle_paire = !reprise_fourche_esc ||
 			                         fronts - premier_front_reprise_esc >= 2U;
 			__set_PRIMASK(primask);
@@ -944,6 +945,7 @@ int main(void)
 			}
 			int8_t sens = actualiser_sens(&estimation, HAL_GetTick(), fronts, roule, vitesse_front,
 			                              transition_esc, sens_esc, imu_valide, imu.accel_x_brut);
+			// Le repli donne un signe utilisable sans le déclarer confirmé par la mesure.
 			int8_t sens_publie = sens != 0 ? sens : sens_esc;
 			telemetrie = (TelemetrieEcran){
 				.vitesse = sens_publie < 0 ? -magnitude : magnitude,
