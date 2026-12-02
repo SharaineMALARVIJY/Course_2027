@@ -2,8 +2,8 @@
 # Convention du châssis : X vers l’avant, Y vers la gauche, Z vers le haut.
 std_msgs/Header header
 float64 speed_m_s
-# Vrai si le signe de la vitesse en mouvement a été établi par l’IMU.
-bool speed_imu_signed
+# Vrai à l’arrêt confirmé par la fourche ou si l’IMU a établi le sens.
+bool speed_sign_confirmed
 uint32 battery_mv
 geometry_msgs/Quaternion orientation
 float64 yaw_deg

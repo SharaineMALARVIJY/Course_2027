@@ -178,7 +178,7 @@ du timer.
 La télémétrie UART utilise des entiers séparés par des virgules.
 
 ```text
-t,vitesse_mm_s,batterie_mv,qx_q14,qy_q14,qz_q14,qw_q14,gyro_z_brut,ax_brut,ay_brut,imu_valide,distance_mm,distance_valide,vitesse_signee_imu\r\n
+t,vitesse_mm_s,batterie_mv,qx_q14,qy_q14,qz_q14,qw_q14,gyro_z_brut,ax_brut,ay_brut,imu_valide,distance_mm,distance_valide,signe_vitesse_confirme\r\n
 ```
 
 Le quaternion UART utilise le format signé Q14, avec un point égal à
@@ -195,7 +195,7 @@ La même rotation est appliquée au quaternion.
 | --- | --- |
 | `header` | Horodatage à la réception et repère du châssis |
 | `speed_m_s` | Vitesse en m/s. La fourche fournit la magnitude et l’IMU estime le signe, avec repli sur l’ESC. |
-| `speed_imu_signed` | Booléen. Vrai lorsque l’IMU a établi le signe du mouvement. Faux à l’arrêt ou si le signe IMU est indéterminé. |
+| `speed_sign_confirmed` | Booléen. Vrai à l’arrêt confirmé par la fourche ou lorsque l’IMU a établi le sens du mouvement. |
 | `battery_mv` | mV |
 | `orientation` | Quaternion X, Y, Z, W |
 | `yaw_deg` | Degrés, calculé à partir du quaternion |
@@ -297,8 +297,8 @@ courante. Les boutons servent uniquement à la navigation.
 | Direction | Centre, offset et butées du profil chargé |
 | Diagnostic vitesse (temporaire) | Magnitude de la fourche, source du signe et arrêt confirmé |
 
-Le `x` à droite de la vitesse indique que le véhicule bouge et que
-`speed_imu_signed=false`. À l’arrêt, le signe ne s’applique pas. Sur
+Le `x` à droite de la vitesse correspond toujours à
+`speed_sign_confirmed=false`. Sur
 la page Capteurs, le `x` du sonar correspond à `range_valid=false` et
 les trois marques IMU à `imu_valid=false`. Quand le sonar est désactivé,
 la ligne affiche `disabled` avec le `x`. Le firmware prépare uniquement
@@ -366,15 +366,24 @@ attend la fin de la transition pour en acquérir un nouveau. Après
 un changement de sens de traction, deux nouveaux fronts sont requis
 pour calculer la première magnitude dans le nouveau sens. Si le
 sens IMU est indéterminé, le signe publié suit le dernier sens de
-traction de l’ESC. Le freinage avant conserve le signe positif et
-la décélération arrière conserve le signe négatif. Si aucun sens
+traction de l’ESC. Lorsqu’un sens ESC est disponible, un signe IMU
+nouvellement estimé doit lui être cohérent et l’accélération nette
+du châssis doit corroborer la montée de vitesse de la fourche.
+Cela écarte les oscillations dues à la rotation des roues hors sol.
+Au neutre, les départs manuels sans sens ESC conservent leurs
+critères IMU et fourche. Le freinage avant conserve le signe positif
+et la décélération arrière conserve le signe négatif. Si aucun sens
 n’est disponible, le firmware publie la magnitude positive mesurée
 par la fourche.
 
 Sur la page principale, un `x` à droite de la vitesse indique que
 le signe IMU est indéterminé, y compris lorsque le repli ESC
 fournit le signe publié. Le `x` couvre les deux cas, repli ESC
-et magnitude seule, avec `speed_imu_signed=false` dans les deux cas.
+et magnitude seule, avec `speed_sign_confirmed=false` dans les deux cas.
+Un arrêt confirmé donne zéro avec `speed_sign_confirmed=true`.
+Pendant une inversion, un zéro faute de nouvelle paire de fronts
+garde `speed_sign_confirmed=false` jusqu’à une mesure exploitable
+ou à la confirmation de l’arrêt.
 
 Avant la révision 1, les poussées manuelles ont confirmé les deux
 signes. L’essai au sol à ±0,250 m/s a confirmé le passage par zéro avant chaque
@@ -437,7 +446,7 @@ ont été confirmés lisibles sur l’écran de Sorbonne1.
 ## Révision 3
 
 Le dernier champ de la trame conserve sa position. En ROS, il s’appelle
-désormais `speed_imu_signed`. Reconstruire `low_level` et les abonnés
+désormais `speed_sign_confirmed`. Reconstruire `low_level` et les abonnés
 compilés qui utilisent cette interface. La valeur `speed_m_s` continue
 d’être publiée indépendamment de ce champ. Le repli ESC permet de
 signer la vitesse des roues quand elles tournent hors sol.
@@ -455,3 +464,10 @@ recul a été publié après 781 ms et le retour avant après 405 ms.
 La vitesse est passée par zéro dans les deux transitions et au
 neutre final. La trame UART normale a été vérifiée à 39,88 Hz
 après retrait du firmware de diagnostic.
+
+La validation de `speed_sign_confirmed` a confirmé 265 trames dans le
+bon sens pendant deux poussées manuelles au neutre, avec six trames
+initiales laissées indécises. Après filtrage des vibrations, deux
+cycles roues en l’air à ±0,250 m/s ont publié les deux signes de
+repli ESC sans confirmation IMU pendant le mouvement. Au neutre
+final, la vitesse était nulle et le booléen vrai.

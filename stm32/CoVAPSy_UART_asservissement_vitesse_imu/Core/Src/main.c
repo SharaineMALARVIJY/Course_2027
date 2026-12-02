@@ -75,6 +75,9 @@
 #define SENS_GAIN_FOURCHE_DEPART_MM_S 55
 #define SENS_IMPULSION_DEPART_MIN_M_S 0.014f
 #define SENS_IMPULSION_RECENTE_MIN_M_S 0.008f
+#define SENS_IMPULSION_MOTEUR_MIN_M_S 0.055f
+#define SENS_RAPPORT_IMU_FOURCHE_MIN 0.50f
+#define SENS_COHERENCE_IMU_MIN 0.60f
 #define DISTANCE_FRONT_MM_US (DISTANCE_1_TOUR_AXE_TRANSMISSION_MM * 1000000U / 16U)
 #define BATTERIE_PERIODE_MS 200U
 #define ECRAN_PERIODE_MS 250U
@@ -469,7 +472,7 @@ static uint8_t lire_imu(MesureImu *mesure)
 
 typedef struct {
 	uint32_t debut_phase, dernier_echantillon, fronts_observes;
-	float biais, impulsion, variation_imu, variation_depart;
+	float biais, impulsion, variation_imu, variation_depart, variation_absolue_depart;
 	int32_t vitesse_front_precedent, vitesse_premiere_paire;
 	int8_t sens, accords;
 	uint8_t roulait, imu_precedente_valide, transition_precedente;
@@ -499,7 +502,7 @@ static uint8_t actualiser_phase_sens(EstimationSens *estimation, uint32_t mainte
 
 static int8_t actualiser_sens(EstimationSens *estimation, uint32_t maintenant,
                               uint32_t fronts, uint8_t roule, int32_t vitesse_front,
-                              uint8_t transition_esc, uint8_t imu_valide, int32_t accel_x_brut)
+                              uint8_t transition_esc, int8_t sens_esc, uint8_t imu_valide, int32_t accel_x_brut)
 {
 	uint32_t intervalle = maintenant - estimation->dernier_echantillon;
 	estimation->dernier_echantillon = maintenant;
@@ -514,6 +517,7 @@ static int8_t actualiser_sens(EstimationSens *estimation, uint32_t maintenant,
 		estimation->impulsion = 0.0f;
 		estimation->variation_imu = 0.0f;
 		estimation->variation_depart = 0.0f;
+		estimation->variation_absolue_depart = 0.0f;
 		estimation->vitesse_premiere_paire = 0;
 		estimation->imu_precedente_valide = 0;
 		return 0;
@@ -530,6 +534,7 @@ static int8_t actualiser_sens(EstimationSens *estimation, uint32_t maintenant,
 		estimation->variation_imu = 0.0f;
 		estimation->accords = 0;
 		estimation->variation_depart = 0.0f;
+		estimation->variation_absolue_depart = 0.0f;
 		estimation->vitesse_front_precedent = 0;
 		estimation->vitesse_premiere_paire = 0;
 		return 0;
@@ -545,8 +550,10 @@ static int8_t actualiser_sens(EstimationSens *estimation, uint32_t maintenant,
 		estimation->impulsion += dv;
 		if (roule) {
 			estimation->variation_imu += dv;
-			if (estimation->vitesse_premiere_paire > 0)
+			if (estimation->vitesse_premiere_paire > 0) {
 				estimation->variation_depart += dv;
+				estimation->variation_absolue_depart += fabsf(dv);
+			}
 		}
 	}
 	if (!roule || fronts == estimation->fronts_observes)
@@ -569,20 +576,33 @@ static int8_t actualiser_sens(EstimationSens *estimation, uint32_t maintenant,
 		estimation->accords += (variation_fourche < 0) == (variation_imu < 0.0f) ? 1 : -1;
 	}
 	int8_t sens_impulsion = estimation->impulsion < 0.0f ? -1 : 1;
+	int8_t candidat = 0;
 	if (abs(estimation->accords) >= 2)
-		estimation->sens = estimation->accords < 0 ? -1 : 1;
+		candidat = estimation->accords < 0 ? -1 : 1;
 	else if (variation_fourche >= SENS_VARIATION_FOURCHE_MIN_MM_S &&
 	         variation_imu * sens_impulsion >= SENS_VARIATION_IMU_MIN_M_S &&
 	         fabsf(estimation->impulsion) >= SENS_IMPULSION_MIN_M_S &&
 	         estimation->accords == sens_impulsion)
-		estimation->sens = sens_impulsion;
+		candidat = sens_impulsion;
 	else if (vitesse_front - estimation->vitesse_premiere_paire >= SENS_GAIN_FOURCHE_DEPART_MM_S &&
 	         estimation->variation_depart * sens_impulsion >= SENS_IMPULSION_DEPART_MIN_M_S &&
 	         fabsf(estimation->impulsion) >= SENS_IMPULSION_RECENTE_MIN_M_S &&
 	         estimation->accords * sens_impulsion >= 0)
 		// Un départ lent fournit souvent plus d’information sur plusieurs fronts.
-		estimation->sens = sens_impulsion;
-	return estimation->sens;
+		candidat = sens_impulsion;
+	if (candidat != 0 && sens_esc != 0) {
+		// Des roues hors sol peuvent accélérer avec le châssis immobile.
+		// En présence d’un sens moteur, exiger un gain inertiel net et cohérent
+		// avec l’augmentation mesurée à la fourche.
+		float gain_roues = 0.001f * (vitesse_front - estimation->vitesse_premiere_paire);
+		float gain_imu = candidat * estimation->variation_depart;
+		if (candidat != sens_esc || gain_imu < SENS_IMPULSION_MOTEUR_MIN_M_S ||
+		    gain_imu < SENS_RAPPORT_IMU_FOURCHE_MIN * gain_roues ||
+		    gain_imu < SENS_COHERENCE_IMU_MIN * estimation->variation_absolue_depart)
+			candidat = 0;
+	}
+	estimation->sens = candidat;
+	return candidat;
 }
 
 static int32_t yaw_ecran_mdeg(const MesureImu *imu)
@@ -615,7 +635,7 @@ typedef enum {
 typedef struct {
 	int32_t vitesse, magnitude;
 	uint32_t distance_mm;
-	uint8_t signe_imu, distance_valide, arret_fourche;
+	uint8_t signe_confirme, distance_valide, arret_fourche;
 	const char *source_signe;
 } TelemetrieEcran;
 
@@ -638,7 +658,7 @@ static uint8_t preparer_vue_ecran(VueEcran vue, char lignes[5][32],
 		formater_milli(lignes[2], sizeof lignes[2], "Cible : ", vitesse_consigne_mm_s * commande_active, "m/s");
 		formater_milli(lignes[3], sizeof lignes[3], "Vbat : ", tensionBatterie, "V");
 		snprintf(lignes[4], sizeof lignes[4], "ESC : %s", noms_esc[etat]);
-		return mesure->arret_fourche || mesure->signe_imu ? 0 : 1U << 1;
+		return mesure->signe_confirme ? 0 : 1U << 1;
 	}
 	case ECRAN_CAPTEURS:
 		snprintf(lignes[0], sizeof lignes[0], "Capteurs");
@@ -870,7 +890,7 @@ int main(void)
   uint32_t dernier_affichage = debut - ECRAN_PERIODE_MS;
   MesureImu imu = {.qw = IMU_QUATERNION_ECHELLE};
   uint8_t imu_valide = 0;
-  TelemetrieEcran telemetrie = {.arret_fourche = 1, .source_signe = "-"};
+  TelemetrieEcran telemetrie = {.signe_confirme = 1, .arret_fourche = 1, .source_signe = "-"};
   EstimationSens estimation = {.debut_phase = debut, .dernier_echantillon = debut};
   char lignes_ecran[5][32];
   uint8_t page_ecran = 0;
@@ -910,7 +930,8 @@ int main(void)
 			                         fronts - premier_front_reprise_esc >= 2U;
 			__set_PRIMASK(primask);
 			// La fourche peut rester muette plus de 60 ms pendant une poussée lente.
-			uint8_t roule = nouvelle_paire && fronts != 0 && age_front < SENS_REPOS_FOURCHE_US;
+			uint8_t arret_fourche = fronts == 0 || age_front >= SENS_REPOS_FOURCHE_US;
+			uint8_t roule = nouvelle_paire && !arret_fourche;
 			int32_t vitesse_front = roule && intervalle_front ? DISTANCE_FRONT_MM_US / intervalle_front : 0;
 			// Après une inversion, aucune paire n'est encore exploitable dans le nouveau sens.
 			if (!roule)
@@ -922,16 +943,17 @@ int main(void)
 				magnitude = DISTANCE_FRONT_MM_US / periode;
 			}
 			int8_t sens = actualiser_sens(&estimation, HAL_GetTick(), fronts, roule, vitesse_front,
-			                              transition_esc, imu_valide, imu.accel_x_brut);
+			                              transition_esc, sens_esc, imu_valide, imu.accel_x_brut);
 			int8_t sens_publie = sens != 0 ? sens : sens_esc;
 			telemetrie = (TelemetrieEcran){
 				.vitesse = sens_publie < 0 ? -magnitude : magnitude,
 				.magnitude = magnitude,
 				.distance_mm = sonar_distance_mm,
-				.signe_imu = roule && sens != 0,
+				// Un zéro faute de paire fraîche n’équivaut pas à un arrêt confirmé.
+				.signe_confirme = arret_fourche || (roule && sens != 0),
 				.distance_valide = profil.sonar_actif && sonar_etat == SONAR_VALIDE,
-				.arret_fourche = !roule,
-				.source_signe = !roule ? "-" : sens != 0 ? "IMU" : sens_esc != 0 ? "ESC" : "?"
+				.arret_fourche = arret_fourche,
+				.source_signe = arret_fourche ? "-" : !roule ? "?" : sens != 0 ? "IMU" : sens_esc != 0 ? "ESC" : "?"
 			};
 			// L’IRQ possède ce tampon jusqu’à la fin du TX. Une nouvelle trame
 			// ne peut l’écraser qu’après la fin ou l’abandon du transfert précédent.
@@ -946,7 +968,7 @@ int main(void)
 			                        (long)imu.accel_x_brut, (long)imu.accel_y_brut,
 			                        (unsigned int)imu_valide, (unsigned long)telemetrie.distance_mm,
 			                        (unsigned int)telemetrie.distance_valide,
-			                        (unsigned int)telemetrie.signe_imu);
+			                        (unsigned int)telemetrie.signe_confirme);
 			HAL_UART_Transmit_IT(&huart2, (uint8_t *)trame, longueur);
 		}
 

@@ -21,7 +21,7 @@ TELEMETRIE_MAX_OCTETS = 128
 CHAMPS_UART = (
     'speed_mm_s', 'battery_mv', 'qx', 'qy', 'qz', 'qw',
     'gyro_brut', 'accel_x_brut', 'accel_y_brut', 'imu_valid',
-    'range_mm', 'range_valid', 'speed_imu_signed',
+    'range_mm', 'range_valid', 'speed_sign_confirmed',
 )
 LECTURE_MAX_OCTETS = 512
 GYRO_RAD_S_PAR_POINT = math.pi / (180.0 * 16.0)
@@ -299,7 +299,7 @@ class NoeudCommande(Node):
             return
 
         if not (0 <= mesures['battery_mv'] <= 0xFFFFFFFF
-                and all(mesures[champ] in (0, 1) for champ in ('imu_valid', 'range_valid', 'speed_imu_signed'))):
+                and all(mesures[champ] in (0, 1) for champ in ('imu_valid', 'range_valid', 'speed_sign_confirmed'))):
             return
         # Une trame complète valide le dialogue UART même si son bloc IMU est invalide.
         self._telemetrie_recue = True
@@ -316,7 +316,7 @@ class NoeudCommande(Node):
         msg.header.stamp = stamp
         msg.header.frame_id = 'base_link'
         msg.speed_m_s = mesures['speed_mm_s'] / 1000.0
-        msg.speed_imu_signed = bool(mesures['speed_imu_signed'])
+        msg.speed_sign_confirmed = bool(mesures['speed_sign_confirmed'])
         msg.battery_mv = mesures['battery_mv']
         x, y, z, w = (mesures[axe] for axe in ('qx', 'qy', 'qz', 'qw'))
         # La norme calculée dans l’échelle Q14 annule directement le facteur 2^14.
