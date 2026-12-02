@@ -52,6 +52,18 @@
 #define COMMANDE_FILE_TAILLE 8
 #define AFFICHAGE 1
 #define TELEMETRIE_PERIODE_MS 25U // 40 Hz, independamment de la publication ROS.
+#define ESC_CONTROLE_S 0.020f
+#define ESC_FREIN_COMMANDE 0.30f
+#define ESC_FREIN_MIN_MS 40U
+#define ESC_FREIN_MAX_MS 200U
+#define ESC_NEUTRE_ARMEMENT_MS 200U
+#define ESC_MAX_AVANT 1.0f
+#define ESC_ANTICIPATION_AVANT_MAX 0.04f
+#define ESC_ANTICIPATION_AVANT_PAR_M_S 0.16f
+#define ESC_ANTICIPATION_ARRIERE_MAX 0.04f
+#define ESC_ANTICIPATION_ARRIERE_PAR_M_S 0.16f
+#define ESC_MAX_ARRIERE 0.30f
+#define ESC_GAIN_INTEGRAL_ARRIERE 2.0f
 #define BATTERIE_PERIODE_MS 200U
 #define ECRAN_PERIODE_MS 250U
 #define IMU_CONFIG_PERIODE_MS 25U
@@ -220,20 +232,23 @@ static volatile uint8_t commande_ecriture;
 static volatile uint8_t commande_lecture;
 static volatile uint32_t commande_reception_ms;
 static volatile uint8_t commande_active;
-float vitesse_mesuree_m_s = 0;
+volatile float vitesse_mesuree_m_s = 0;
 float vitesse_consigne_m_s = 0;
 static volatile int32_t vitesse_consigne_mm_s;
-int32_t vitesse_mesuree_mm_s = 0;
+volatile int32_t vitesse_mesuree_mm_s = 0;
 static volatile int32_t direction_consigne_deg;
 float echelon_consigne_m_s = 2;
 float echelon_commande = 0.0;
 float commande;
-uint8_t drapeau;
+static volatile uint8_t front_fourche;
 uint32_t i;
 uint8_t temp;
 static u8g_t u8g;
 uint32_t tensionBatterie;
-int8_t esc_state = 0;//état ESC: -2=Freine en Arrière, -1=Reverse, 0=Neutre, 1=Forward, 2=Freine en Avant
+// Garder le dernier sens de traction pendant la décélération pour signer la télémétrie.
+static volatile int8_t sens_traction;
+static volatile float integrale_pi;
+static volatile float borne_integrale_pi = ESC_MAX_AVANT;
 #ifdef DEBUG
 // Lisibles par ST-LINK, sans changer le protocole UART.
 static uint8_t commande_a_mesurer;
@@ -484,7 +499,13 @@ static uint8_t preparer_vue_ecran(VueEcran vue, char lignes[5][32],
 		snprintf(lignes[0], sizeof lignes[0], "Asservissement");
 		formater_milli(lignes[1], sizeof lignes[1], "Kp : ", lroundf(profil.kp * 1000.0f), "");
 		formater_milli(lignes[2], sizeof lignes[2], "Ti : ", lroundf(profil.ti * 1000.0f), "s");
-		snprintf(lignes[3], sizeof lignes[3], "Watchdog : %lu ms", (unsigned long)profil.watchdog_ms);
+		snprintf(lignes[3], sizeof lignes[3], "WD : %lu ms", (unsigned long)profil.watchdog_ms);
+		// Formater le PI uniquement sur cette page, hors de TIM6.
+		int32_t integrale_milli = lroundf(integrale_pi * 1000.0f);
+		formater_milli(lignes[4], sizeof lignes[4], "I : ", integrale_milli, "");
+		size_t longueur = strlen(lignes[4]);
+		formater_milli(lignes[4] + longueur, sizeof lignes[4] - longueur, "/ ",
+		               lroundf(borne_integrale_pi * 1000.0f), "");
 		break;
 	case ECRAN_DIRECTION:
 		snprintf(lignes[0], sizeof lignes[0], "Direction");
@@ -667,7 +688,7 @@ int main(void)
 			// Conserver la dernière mesure si cette lecture échoue et signaler son invalidité.
 			imu_valide = imu_pret && lire_imu(&imu);
 			vitesse_signee = vitesse_mesuree_mm_s;
-			if (esc_state < 0)
+			if (sens_traction < 0)
 				vitesse_signee = -vitesse_signee;
 			// L’IRQ possède ce tampon jusqu’à la fin du TX. Une nouvelle trame
 			// ne peut l’écraser qu’après la fin ou l’abandon du transfert précédent.
@@ -991,7 +1012,7 @@ static void traiter_commandes_uart(void)
 
 void cmd_vitesse_0_1(float commande_0_1)
 {
-	uint32_t dc; //min 1560 et max 1720
+	uint32_t dc = VAR_0;
 	if (commande_0_1 == 0.0)
 	{
 		dc = VAR_0; //valeur vaoiture maxime (1500 sinon)
@@ -1022,7 +1043,8 @@ void HAL_TIM_IC_CaptureCallback(TIM_HandleTypeDef* htim)
 	mesure_us = __HAL_TIM_GET_COMPARE(&htim2, TIM_CHANNEL_1); // ou TIM2->CCR1
 	if((mesure_us-mesure_precedente_us) >= 300) //si mesure cohérente (pas un glitch):
 	{
-		if((mesure_us > (mesure_precedente_us+100000)) || ((mesure_us-100000) > mesure_precedente_us)) //cas d'un nouveau départ
+		front_fourche = 1;
+		if (mesure_us - mesure_precedente_us > 100000U) //cas d'un nouveau départ
 		{
 			for(indice=0;indice<16;indice++)
 			{
@@ -1032,7 +1054,6 @@ void HAL_TIM_IC_CaptureCallback(TIM_HandleTypeDef* htim)
 		}
 		else //cas où on tourne depuis plus d'un intervalle
 		{
-			drapeau = 1;
 			tableau_intervalles_us[indice] = mesure_us - mesure_precedente_us; //on sauvegarde la nouvelle mesure dans le tableau
 			//On fait une moyenne sur 10 ms au plus ou 16 valeurs.
 			somme_intervalles_us = 0;
@@ -1053,106 +1074,157 @@ void HAL_TIM_IC_CaptureCallback(TIM_HandleTypeDef* htim)
 	//HAL_GPIO_WritePin(LED1_GPIO_Port, LED1_Pin,0);
 }
 
+typedef enum {
+	ESC_NEUTRE,
+	ESC_AVANT,
+	ESC_FREIN_AVANT,
+	ESC_ARMEMENT_ARRIERE,
+	ESC_ARRIERE,
+	ESC_ATTENTE_AVANT,
+	ESC_ATTENTE_ARRIERE
+} EtatEsc;
+
+static void piloter_esc(float consigne, float mesure, uint8_t arret_confirme, uint32_t maintenant)
+{
+	static EtatEsc etat = ESC_NEUTRE;
+	static uint32_t debut_etat;
+	static float erreur_precedente;
+	EtatEsc suivant = etat;
+	float sortie = 0.0f;
+
+	if (consigne == 0.0f) {
+		suivant = ESC_NEUTRE;
+	} else {
+		switch (etat) {
+		case ESC_NEUTRE:
+			if (consigne > 0.0f)
+				suivant = arret_confirme ? ESC_AVANT : ESC_ATTENTE_AVANT;
+			else if (sens_traction < 0)
+				suivant = ESC_ARRIERE;
+			else
+				suivant = ESC_FREIN_AVANT;
+			break;
+		case ESC_AVANT:
+			if (consigne < 0.0f)
+				suivant = ESC_FREIN_AVANT;
+			break;
+		// Premier signal négatif de la séquence de freinage puis recul.
+		case ESC_FREIN_AVANT:
+			if (consigne > 0.0f)
+				suivant = ESC_ATTENTE_AVANT;
+			else if (arret_confirme && maintenant - debut_etat >= ESC_FREIN_MIN_MS)
+				suivant = ESC_ARMEMENT_ARRIERE;
+			else if (maintenant - debut_etat >= ESC_FREIN_MAX_MS)
+				suivant = ESC_ATTENTE_ARRIERE;
+			break;
+		// Le deuxième signal négatif exige un arrêt confirmé et 200 ms au neutre.
+		case ESC_ARMEMENT_ARRIERE:
+			if (consigne > 0.0f)
+				suivant = ESC_ATTENTE_AVANT;
+			else if (!arret_confirme)
+				suivant = ESC_ATTENTE_ARRIERE;
+			else if (maintenant - debut_etat >= ESC_NEUTRE_ARMEMENT_MS)
+				suivant = ESC_ARRIERE;
+			break;
+		case ESC_ARRIERE:
+			if (consigne > 0.0f)
+				suivant = ESC_ATTENTE_AVANT;
+			break;
+		case ESC_ATTENTE_AVANT:
+			if (consigne < 0.0f)
+				suivant = sens_traction < 0 ? ESC_ARRIERE : ESC_FREIN_AVANT;
+			else if (arret_confirme)
+				suivant = ESC_AVANT;
+			break;
+		case ESC_ATTENTE_ARRIERE:
+			// Après le freinage, rester au neutre tant que la fourche détecte du mouvement.
+			if (consigne > 0.0f)
+				suivant = ESC_ATTENTE_AVANT;
+			else if (arret_confirme)
+				suivant = ESC_ARMEMENT_ARRIERE;
+			break;
+		}
+	}
+
+	// Le freinage et le neutre ne reprennent aucune mémoire du PI précédent.
+	if (suivant != etat || reinitialiser_pi) {
+		integrale_pi = 0.0f;
+		erreur_precedente = 0.0f;
+		reinitialiser_pi = 0;
+	}
+	if (suivant != etat) {
+		etat = suivant;
+		debut_etat = maintenant;
+	}
+
+	if (etat == ESC_FREIN_AVANT) {
+		sortie = -ESC_FREIN_COMMANDE;
+	} else if (etat == ESC_AVANT || etat == ESC_ARRIERE) {
+		float borne = etat == ESC_ARRIERE ? ESC_MAX_ARRIERE : ESC_MAX_AVANT;
+		borne_integrale_pi = borne;
+		float cible = fabsf(consigne);
+		float erreur = cible - mesure;
+		// Compenser une partie du seuil de traction, uniquement dans le sens engagé.
+		float anticipation = etat == ESC_AVANT ?
+			fminf(ESC_ANTICIPATION_AVANT_MAX, ESC_ANTICIPATION_AVANT_PAR_M_S * cible) :
+			fminf(ESC_ANTICIPATION_ARRIERE_MAX, ESC_ANTICIPATION_ARRIERE_PAR_M_S * cible);
+		float commande_sans_integrale = profil.kp * erreur + anticipation;
+		float increment = profil.kp * ESC_CONTROLE_S / (2.0f * profil.ti)
+		                  * (erreur + erreur_precedente);
+		// Corriger plus vite l’écart de suivi en marche arrière.
+		if (etat == ESC_ARRIERE)
+			increment *= ESC_GAIN_INTEGRAL_ARRIERE;
+		float integrale = integrale_pi;
+		float demande = commande_sans_integrale + integrale;
+		// Bloquer l’accumulation vers une saturation et autoriser la désaturation.
+		if (!((demande >= borne && increment > 0.0f) ||
+		      (demande <= 0.0f && increment < 0.0f))) {
+			integrale = fmaxf(-borne, fminf(borne, integrale + increment));
+			integrale_pi = integrale;
+		}
+		erreur_precedente = erreur;
+		sortie = fmaxf(0.0f, fminf(borne, commande_sans_integrale + integrale));
+		if (sortie > 0.0f)
+			sens_traction = etat == ESC_ARRIERE ? -1 : 1;
+		if (etat == ESC_ARRIERE)
+			sortie = -sortie;
+	}
+
+	commande = sortie;
+	cmd_vitesse_0_1(sortie);
+}
+
 void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef* htim)
 {
-
 	if (htim->Instance != TIM6)
 		return;
 
-	float mesure, consigne, erreur ;
-	static float commande_ancien, erreur_ancien;
-	static uint32_t drapeau_recule = 0, dc=1500,drapeau_recule2=0;
-	static uint32_t voiture_semble_arretee = 0;
+	static uint8_t cycles_sans_front;
 	HAL_GPIO_WritePin(LED2_GPIO_Port, LED2_Pin,1);
 
-	//Pour aller à 0.1 m/s, il faudrait remettre la vitesse à 0 si arrêt chaque 2 cycles
-	//	A 0.1 m/s il y a 30 ms entre deux fronts.
-	if (drapeau == 1)
-	{
-		drapeau = 0;
-		mesure = vitesse_mesuree_m_s;
-		voiture_semble_arretee = 0;
+	// TIM2 peut préempter TIM6. Consommer le front et remettre la vitesse à zéro ensemble.
+	uint32_t primask = __get_PRIMASK();
+	__disable_irq();
+	if (front_fourche) {
+		front_fourche = 0;
+		cycles_sans_front = 0;
+	} else if (cycles_sans_front < 3) {
+		++cycles_sans_front;
 	}
-	else if (voiture_semble_arretee == 0 ) //la voiture n'a pas envoye de mesure depuis 1 cycle = 20ms
-	{
-		drapeau = 0;
-		mesure = vitesse_mesuree_m_s;
-		voiture_semble_arretee = 1;
+	if (cycles_sans_front >= 2) {
+		vitesse_mesuree_m_s = 0.0f;
+		vitesse_mesuree_mm_s = 0;
 	}
-	else //la voiture n'a pas envoye de mesure depuis 2 cycles = 40ms
-	{
-		mesure = 0;
-		vitesse_mesuree_m_s=0;
-		vitesse_mesuree_mm_s = 1000* vitesse_mesuree_m_s;
-//		erreur_ancien = 0;
-//		commande_ancien = 0;
-		voiture_semble_arretee = 1;
-	}
-	// Le watchdog part du CR reçu et ne dépend pas de la cadence de la télémétrie.
-	if (commande_active && HAL_GetTick() - commande_reception_ms >= profil.watchdog_ms)
+	float mesure = vitesse_mesuree_m_s;
+	__set_PRIMASK(primask);
+
+	// Le troisième cycle sans front confirme le zéro du deuxième pendant 20 ms.
+	uint32_t maintenant = HAL_GetTick();
+	if (commande_active && maintenant - commande_reception_ms >= profil.watchdog_ms)
 		commande_active = 0;
 	int32_t direction_deg = commande_active ? direction_consigne_deg : 0;
 	vitesse_consigne_m_s = commande_active ? vitesse_consigne_mm_s / 1000.0f : 0.0f;
-	consigne = vitesse_consigne_m_s;
-
-	if (reinitialiser_pi) {
-		commande_ancien = 0;
-		erreur_ancien = 0;
-		reinitialiser_pi = 0;
-	}
-	float Tesur2Ti = 20e-3f / (2 * profil.ti);
-	erreur = consigne - mesure;
-	commande = commande_ancien + profil.kp*(1+Tesur2Ti)*erreur + profil.kp*(Tesur2Ti-1)*erreur_ancien;
-
-	if (!commande_active) {
-		cmd_vitesse_0_1(0);
-		commande = 0;
-		erreur = 0;
-		drapeau_recule = 0;
-		drapeau_recule2 = 0;
-		esc_state = 0;
-	}
-	else if ((consigne<0) && drapeau_recule < 10){
-		cmd_vitesse_0_1(-10.0);
-		drapeau_recule++;
-		esc_state = 2; // [Freine en Forward] Premier coup de patin
-	}
-	else if ((consigne<0) && (drapeau_recule>=10) && (drapeau_recule<20)) {
-		drapeau_recule++;
-		cmd_vitesse_0_1(0);
-		esc_state = 0; // [Neutre] Temps mort de sécurité
-	}
-	else if (consigne<0 && drapeau_recule==20){
-		commande=-0.3;
-		cmd_vitesse_0_1(commande);
-		esc_state = -1; // [Reverse] Marche arrière active en boucle ouverte
-	}
-	else if ((consigne >=0)&&(drapeau_recule==20)&&(vitesse_mesuree_mm_s!=0)){
-		commande=0;
-		cmd_vitesse_0_1(commande);
-		drapeau_recule2=50;
-		esc_state = -2; // [Freine en Reverse] On coupe les gaz en reculant
-	}
-	else if((consigne >=0) && (drapeau_recule2 > 0) && (vitesse_mesuree_mm_s==0)){
-		commande=0;
-		cmd_vitesse_0_1(commande);
-		if(drapeau_recule>0) drapeau_recule--;
-		drapeau_recule2--;
-		esc_state = 0; // [Neutre] Attente de la fin de la tempo à l'arrêt
-	}
-	else if (consigne == 0){
-		commande=0;
-		cmd_vitesse_0_1(commande);
-		esc_state = 0; // [Neutre] Point mort classique
-	}
-	else{
-		cmd_vitesse_0_1(commande);
-		drapeau_recule=0;
-		drapeau_recule2=0;
-		esc_state = 1; // [Forward] Marche avant active
-	}
-	commande_ancien = commande;
-	erreur_ancien = erreur;
+	piloter_esc(vitesse_consigne_m_s, mesure, cycles_sans_front >= 3, maintenant);
 
 	////////////////////Direction////////////////////
 	if (DIR_TYPE == 'A') {
@@ -1173,6 +1245,7 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef* htim)
 		controlPositionIJOGHerkuleX(MOT1, -(int) direction_herkulex, 0);
 	}
 	if (DIR_TYPE == 'P') {
+		int32_t dc;
 		if (direction_deg >= 0)		  // GAUCHE
 		{
 			dc = DIR_MILIEU	+ (float) direction_deg / ANGLE_MAX * (DIR_GAUCHE - DIR_MILIEU);

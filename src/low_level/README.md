@@ -294,3 +294,43 @@ il apparaît sur les lignes IMU Yaw et Gz. Sur la page Sonar, il accompagne
 `no_echo` et les erreurs I²C. Un sonar désactivé affiche `disabled` seul.
 Le firmware prépare uniquement le contenu de la page active et
 répartit les transferts de l’écran sur plusieurs créneaux de télémétrie.
+
+## Inversion de marche et asservissement
+
+TIM6 pilote l’ESC à un pas nominal de 20 ms. Pour inverser le sens,
+le firmware attend le premier zéro de vitesse de la fourche puis un
+cycle supplémentaire de 20 ms sans nouveau front valide.
+
+- **Avant → arrière**. Le premier signal négatif sert au freinage, pour
+  200 ms au maximum. Si le véhicule roule encore, le firmware attend
+  l’arrêt au neutre. Il maintient ensuite le neutre 200 ms avant
+  d’engager la marche arrière. Tout nouveau front pendant l’armement
+  impose de confirmer de nouveau l’arrêt et de recommencer l’armement.
+- **Arrière → avant**. Le firmware coupe la traction et attend l’arrêt
+  au neutre avant d’engager la marche avant.
+- Une consigne nulle ou une expiration du watchdog annule la transition
+  et remet l’ESC au neutre.
+
+Le PI agit sur la vitesse en valeur absolue. L’intégrale est remise à
+zéro en quittant la traction, lors d’un changement d’état et à
+l’application d’un profil. Le firmware bloque l’accumulation vers la
+saturation et borne la commande par sens. L’anticipation est limitée
+à 0,040 en commande normalisée dans les deux sens. Le gain intégral
+arrière vaut deux fois celui de l’avant. La page Asservissement affiche
+l’intégrale et sa borne, 1,000 en avant et 0,300 en arrière.
+
+Sur les deux derniers paliers en charge de trois secondes à ±0,250 m/s,
+la médiane de la dernière seconde était de +0,268 à +0,300 m/s en avant
+et de −0,201 et −0,183 m/s en arrière. Le recul a été détecté à 856 et
+880 ms après la demande d’inversion. Les essais ont confirmé le retour
+à vitesse mesurée nulle avec une consigne de neutre et, sans renvoi de
+consigne, 2,29 s après l’envoi initial avec le watchdog réglé à 2 s.
+Le suivi de la consigne à ±0,250 m/s varie encore d’un passage à l’autre.
+La pointe arrière de −0,342 m/s relevée lors d’un passage précédent
+ne s’est pas reproduite pendant ces deux paliers. La télémétrie contient
+la vitesse estimée, et les intervalles bruts de la fourche seraient
+nécessaires pour attribuer cette pointe.
+
+Le signe de `speed_m_s` suit le dernier sens de traction appliqué par
+l’ESC, y compris pendant la décélération. La fourche mesure la
+magnitude de la vitesse.
