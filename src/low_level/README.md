@@ -194,7 +194,7 @@ La même rotation est appliquée au quaternion.
 | Champ ROS | Unité ou type |
 | --- | --- |
 | `header` | Horodatage à la réception et repère du châssis |
-| `speed_m_s` | m/s, signée selon l’ESC |
+| `speed_m_s` | Vitesse en m/s. La fourche fournit la magnitude et l’IMU estime le signe, avec repli sur l’ESC. |
 | `battery_mv` | mV |
 | `orientation` | Quaternion X, Y, Z, W |
 | `yaw_deg` | Degrés, calculé à partir du quaternion |
@@ -331,6 +331,31 @@ ne s’est pas reproduite pendant ces deux paliers. La télémétrie contient
 la vitesse estimée, et les intervalles bruts de la fourche seraient
 nécessaires pour attribuer cette pointe.
 
-Le signe de `speed_m_s` suit le dernier sens de traction appliqué par
-l’ESC, y compris pendant la décélération. La fourche mesure la
-magnitude de la vitesse.
+## Signe de la vitesse
+
+La fourche optique fournit la valeur absolue de la vitesse. Au départ,
+le STM32 estime le sens en intégrant brièvement l’accélération
+longitudinale de l’IMU, corrigée de son biais, pendant que la fourche
+détecte le mouvement. Une fois établi, ce sens est conservé jusqu’au
+prochain arrêt confirmé. Chaque arrêt confirmé remet l’intégration à
+zéro. Le biais est ensuite ajusté à l’arrêt à partir des mesures stables.
+
+Pendant une transition ESC, l’IMU conserve un sens déjà établi et
+attend la fin de la transition pour en acquérir un nouveau. Si le
+sens IMU est indéterminé, le signe publié suit le dernier sens de
+traction de l’ESC. Le freinage avant conserve le signe positif et
+la décélération arrière conserve le signe négatif. Si aucun sens
+n’est disponible, le firmware publie la magnitude positive mesurée
+par la fourche.
+
+Sur la page principale, un `x` à droite de la vitesse indique que
+le signe IMU est indéterminé, y compris lorsque le repli ESC
+fournit le signe publié. La trame UART et le message ROS conservent
+leurs champs existants. L’origine du signe est visible sur l’écran.
+
+Au banc, les poussées manuelles ont confirmé les deux signes. L’essai
+final au sol à ±0,250 m/s a confirmé le passage par zéro avant chaque
+changement de signe, avec une première vitesse arrière à 706 ms et
+une première vitesse avant à 378 ms après les demandes respectives.
+L’IMU est restée valide pendant l’essai, le `x` a été observé sur
+l’écran et la vitesse mesurée est revenue à zéro au neutre.

@@ -64,6 +64,12 @@
 #define ESC_ANTICIPATION_ARRIERE_PAR_M_S 0.16f
 #define ESC_MAX_ARRIERE 0.30f
 #define ESC_GAIN_INTEGRAL_ARRIERE 2.0f
+#define SENS_FOND_IMU_MS 250U
+#define SENS_FENETRE_DEPART_MS 200U
+#define SENS_ECHANTILLON_MAX_MS 60U
+#define SENS_BRUIT_ACCEL_M_S2 0.10f
+#define SENS_BIAIS_ACCEL_M_S2 0.20f
+#define SENS_IMPULSION_MIN_M_S 0.018f
 #define BATTERIE_PERIODE_MS 200U
 #define ECRAN_PERIODE_MS 250U
 #define IMU_CONFIG_PERIODE_MS 25U
@@ -241,12 +247,17 @@ float echelon_consigne_m_s = 2;
 float echelon_commande = 0.0;
 float commande;
 static volatile uint8_t front_fourche;
+static volatile uint8_t fourche_en_mouvement;
+static volatile uint32_t arrets_fourche;
 uint32_t i;
 uint8_t temp;
 static u8g_t u8g;
 uint32_t tensionBatterie;
-// Garder le dernier sens de traction pendant la décélération pour signer la télémétrie.
-static volatile int8_t sens_traction;
+// Mémoriser le dernier sens de traction pour la séquence d’armement de l’ESC.
+static int8_t sens_traction;
+// Repli télémétrique limité au mouvement en cours, effacé à l’arrêt confirmé.
+static volatile int8_t sens_repli_esc;
+static volatile uint8_t transition_sens_esc;
 static volatile float integrale_pi;
 static volatile float borne_integrale_pi = ESC_MAX_AVANT;
 #ifdef DEBUG
@@ -436,6 +447,67 @@ static uint8_t lire_imu(MesureImu *mesure)
 	return 1;
 }
 
+typedef struct {
+	uint32_t arrets_observes, debut_phase, dernier_echantillon;
+	float biais, impulsion;
+	int8_t sens;
+	uint8_t roulait, imu_precedente_valide;
+} EstimationSens;
+
+static int8_t actualiser_sens(EstimationSens *estimation, uint32_t maintenant,
+                              uint32_t arrets, uint8_t roule, int32_t magnitude,
+                              uint8_t transition_esc, uint8_t imu_valide, int32_t accel_x_brut)
+{
+	uint32_t intervalle = maintenant - estimation->dernier_echantillon;
+	estimation->dernier_echantillon = maintenant;
+	if (arrets != estimation->arrets_observes) {
+		estimation->arrets_observes = arrets;
+		estimation->sens = 0;
+		estimation->impulsion = 0.0f;
+		estimation->imu_precedente_valide = 0;
+		estimation->roulait = 0;
+		estimation->debut_phase = maintenant;
+	}
+	if (roule != estimation->roulait) {
+		estimation->roulait = roule;
+		estimation->debut_phase = maintenant;
+	}
+	// Un sens acquis reste valable jusqu'à l'arrêt, même pendant le freinage.
+	if (estimation->sens != 0)
+		return estimation->sens;
+	if (transition_esc) {
+		// Un à-coup de freinage après un zéro de la fourche ne constitue pas un départ.
+		estimation->impulsion = 0.0f;
+		estimation->imu_precedente_valide = 0;
+		estimation->debut_phase = maintenant;
+		return 0;
+	}
+	uint32_t duree_phase = maintenant - estimation->debut_phase;
+	if (roule && duree_phase >= SENS_FENETRE_DEPART_MS)
+		return 0;
+
+	uint8_t intervalle_valide = imu_valide && estimation->imu_precedente_valide &&
+	                            intervalle <= SENS_ECHANTILLON_MAX_MS;
+	estimation->imu_precedente_valide = imu_valide;
+	if (!intervalle_valide) {
+		estimation->impulsion = 0.0f;
+		return 0;
+	}
+
+	float accel = (float)accel_x_brut * 0.01f - estimation->biais;
+	if (!roule) {
+		// Oublier progressivement une secousse qui ne fait pas tourner la fourche.
+		estimation->impulsion *= 1.0f - 0.006f * intervalle;
+		if (duree_phase >= SENS_FOND_IMU_MS && fabsf(accel) <= SENS_BIAIS_ACCEL_M_S2)
+			estimation->biais += accel * 0.0625f;
+	}
+	if (fabsf(accel) >= SENS_BRUIT_ACCEL_M_S2)
+		estimation->impulsion += accel * (0.001f * intervalle);
+	if (roule && magnitude > 0 && fabsf(estimation->impulsion) >= SENS_IMPULSION_MIN_M_S)
+		estimation->sens = estimation->impulsion < 0.0f ? -1 : 1;
+	return estimation->sens;
+}
+
 static int32_t yaw_ecran_mdeg(const MesureImu *imu)
 {
 	// Les deux arguments ont le même facteur d’échelle ; la norme s’annule.
@@ -461,7 +533,8 @@ typedef enum {
 } VueEcran;
 
 static uint8_t preparer_vue_ecran(VueEcran vue, char lignes[5][32],
-                                  int32_t vitesse, const MesureImu *imu, uint8_t imu_valide)
+                                  int32_t vitesse, uint8_t vitesse_valide,
+                                  const MesureImu *imu, uint8_t imu_valide)
 {
 	// Le texte et les marques restent fixes pendant les transferts de la vue.
 	memset(lignes, 0, 5 * sizeof lignes[0]);
@@ -473,7 +546,7 @@ static uint8_t preparer_vue_ecran(VueEcran vue, char lignes[5][32],
 		formater_milli(lignes[3], sizeof lignes[3], "Yaw : ", yaw_ecran_mdeg(imu), "deg");
 		formater_milli(lignes[4], sizeof lignes[4], "Gz : ",
 		               lroundf(imu->gyro_brut * IMU_GYRO_MRAD_S_PAR_POINT), "rad/s");
-		return imu_valide ? 0 : (1U << 3) | (1U << 4);
+		return (vitesse_valide ? 0 : 1U << 1) | (imu_valide ? 0 : (1U << 3) | (1U << 4));
 	case ECRAN_SONAR:
 		snprintf(lignes[0], sizeof lignes[0], "Sonar SRF10");
 		if (!profil.sonar_actif) {
@@ -661,7 +734,9 @@ int main(void)
   uint32_t dernier_affichage = debut - ECRAN_PERIODE_MS;
   MesureImu imu = {.qw = IMU_QUATERNION_ECHELLE};
   uint8_t imu_valide = 0;
-  int32_t vitesse_signee = 0;
+  int32_t vitesse_publiee = 0;
+  uint8_t vitesse_valide = 1;
+  EstimationSens estimation = {.debut_phase = debut, .dernier_echantillon = debut};
   char lignes_ecran[5][32];
   uint8_t page_ecran = 0;
   uint8_t lignes_invalides = 0;
@@ -687,9 +762,21 @@ int main(void)
 		if (envoyer_telemetrie) {
 			// Conserver la dernière mesure si cette lecture échoue et signaler son invalidité.
 			imu_valide = imu_pret && lire_imu(&imu);
-			vitesse_signee = vitesse_mesuree_mm_s;
-			if (sens_traction < 0)
-				vitesse_signee = -vitesse_signee;
+			// Capturer ensemble la magnitude et les événements de la fourche.
+			uint32_t primask = __get_PRIMASK();
+			__disable_irq();
+			int32_t magnitude = vitesse_mesuree_mm_s;
+			uint8_t roule = fourche_en_mouvement;
+			uint32_t arrets = arrets_fourche;
+			int8_t sens_esc = sens_repli_esc;
+			uint8_t transition_esc = transition_sens_esc;
+			__set_PRIMASK(primask);
+			int8_t sens = actualiser_sens(&estimation, HAL_GetTick(), arrets, roule, magnitude,
+			                              transition_esc, imu_valide, imu.accel_x_brut);
+			vitesse_valide = !roule || sens != 0;
+			// Le x reste visible lorsque le signe provient du repli ESC.
+			int8_t sens_publie = sens != 0 ? sens : sens_esc;
+			vitesse_publiee = sens_publie < 0 ? -magnitude : magnitude;
 			// L’IRQ possède ce tampon jusqu’à la fin du TX. Une nouvelle trame
 			// ne peut l’écraser qu’après la fin ou l’abandon du transfert précédent.
 			static char trame[128];
@@ -697,7 +784,7 @@ int main(void)
 				HAL_UART_AbortTransmit(&huart2); // La trame précédente avait un créneau entier.
 			int longueur = snprintf(trame, sizeof trame,
 			                        "t,%ld,%lu,%ld,%ld,%ld,%ld,%d,%ld,%ld,%u,%u,%u\r\n",
-			                        (long)vitesse_signee, (unsigned long)tensionBatterie,
+			                        (long)vitesse_publiee, (unsigned long)tensionBatterie,
 			                        (long)imu.qx, (long)imu.qy, (long)imu.qz, (long)imu.qw,
 			                        (int)imu.gyro_brut,
 			                        (long)imu.accel_x_brut, (long)imu.accel_y_brut,
@@ -732,7 +819,7 @@ int main(void)
 				if (!page_ecran && (vue_a_rafraichir ||
 				    maintenant - dernier_affichage >= ECRAN_PERIODE_MS)) {
 					lignes_invalides = preparer_vue_ecran(vue_ecran, lignes_ecran,
-					                                      vitesse_signee, &imu, imu_valide);
+					                                      vitesse_publiee, vitesse_valide, &imu, imu_valide);
 					dernier_affichage = maintenant;
 					vue_a_rafraichir = 0;
 					ecran_erreur = 0;
@@ -1044,6 +1131,7 @@ void HAL_TIM_IC_CaptureCallback(TIM_HandleTypeDef* htim)
 	if((mesure_us-mesure_precedente_us) >= 300) //si mesure cohérente (pas un glitch):
 	{
 		front_fourche = 1;
+		fourche_en_mouvement = 1;
 		if (mesure_us - mesure_precedente_us > 100000U) //cas d'un nouveau départ
 		{
 			for(indice=0;indice<16;indice++)
@@ -1157,7 +1245,13 @@ static void piloter_esc(float consigne, float mesure, uint8_t arret_confirme, ui
 		debut_etat = maintenant;
 	}
 
+	transition_sens_esc = etat == ESC_FREIN_AVANT || etat == ESC_ARMEMENT_ARRIERE ||
+	                      etat == ESC_ATTENTE_AVANT || etat == ESC_ATTENTE_ARRIERE;
+	// Garder le sens précédent à travers un zéro transitoire pendant l’inversion.
+	if (arret_confirme && !transition_sens_esc)
+		sens_repli_esc = 0;
 	if (etat == ESC_FREIN_AVANT) {
+		// Ce PWM négatif freine la marche avant. Le dernier sens de traction reste valable.
 		sortie = -ESC_FREIN_COMMANDE;
 	} else if (etat == ESC_AVANT || etat == ESC_ARRIERE) {
 		float borne = etat == ESC_ARRIERE ? ESC_MAX_ARRIERE : ESC_MAX_AVANT;
@@ -1184,8 +1278,10 @@ static void piloter_esc(float consigne, float mesure, uint8_t arret_confirme, ui
 		}
 		erreur_precedente = erreur;
 		sortie = fmaxf(0.0f, fminf(borne, commande_sans_integrale + integrale));
-		if (sortie > 0.0f)
+		if (sortie > 0.0f) {
 			sens_traction = etat == ESC_ARRIERE ? -1 : 1;
+			sens_repli_esc = sens_traction;
+		}
 		if (etat == ESC_ARRIERE)
 			sortie = -sortie;
 	}
@@ -1214,6 +1310,10 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef* htim)
 	if (cycles_sans_front >= 2) {
 		vitesse_mesuree_m_s = 0.0f;
 		vitesse_mesuree_mm_s = 0;
+	}
+	if (cycles_sans_front >= 3 && fourche_en_mouvement) {
+		fourche_en_mouvement = 0;
+		++arrets_fourche;
 	}
 	float mesure = vitesse_mesuree_m_s;
 	__set_PRIMASK(primask);
