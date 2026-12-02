@@ -93,7 +93,7 @@ class CarTeleopNode(Node):
             self.remettre_au_neutre()
         self.afficher_commande()
 
-    def freiner(self):
+    def stop(self):
         with self.verrou:
             if (self.vitesse > 0 and self.mesure_recente()
                     and math.isfinite(self.vitesse_mesuree)
@@ -107,7 +107,7 @@ class CarTeleopNode(Node):
                 self.remettre_au_neutre()
                 frein_lance = False
         if frein_lance:
-            click.echo('Freinage demandé ; reprise au neutre dès que la vitesse est faible.')
+            click.echo('Stop : freinage demandé, puis neutre dès que la vitesse est faible.')
         else:
             self.afficher_commande()
 
@@ -117,18 +117,16 @@ class CarTeleopNode(Node):
     def lire_clavier(self):
         click.echo(f'Téléopération clavier sur {self.commandes.topic_name}')
         self.afficher_pas()
-        click.echo('↑/↓ Vitesse   ←/→ Direction   a/s Stop   q Frein   r Inverser   Ctrl+C Quitter')
+        click.echo('↑/↓ Vitesse   ←/→ Direction   s Stop   r Inverser   q/Ctrl+C Quitter')
         click.echo('u/i Pas vitesse +/−   j/k Pas direction +/−')
 
         # L’exécuteur ROS tourne en arrière-plan. Seul le clavier écrit dans le terminal.
         while rclpy.ok():
             touche = click.getchar()
-            if not touche:
+            if not touche or touche == 'q':
                 break
-            if touche in ('a', 's'):
-                self.arreter()
-            elif touche == 'q':
-                self.freiner()
+            if touche == 's':
+                self.stop()
             elif touche == 'r' or touche in FLECHES:
                 with self.verrou:
                     self.freine = False
