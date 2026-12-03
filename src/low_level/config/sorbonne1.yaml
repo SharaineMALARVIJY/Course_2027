@@ -20,3 +20,4 @@ bridge_stm32:
     vitesse_max_arriere_m_s: 2.0
     frein: -1.0
     sonar_actif: false
+    telemetrie_debug: false

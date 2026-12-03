@@ -427,11 +427,10 @@ ros2 run low_level calibration_direction2.py --ros-args \
   -p profil:=Sorbonne1 -p distance_max_m:=2.0 -p vitesse:=0.4
 ```
 
-- **Entrée** lance la campagne ou la reprend après repositionnement.
-  La voiture reste immobile pendant la mesure du biais de l'IMU.
-- **x** interrompt le passage et attend l'immobilité. Les mesures
-  terminées restent disponibles. Replacer la voiture, de nouveau avec
-  la même distance libre devant elle, puis appuyer sur **Entrée**.
+- **Entrée** lance la campagne, demande le repositionnement pendant la
+  campagne, puis reprend l’essai après confirmation de l’immobilité.
+  La voiture reste immobile pendant la mesure du biais de l’IMU. Les
+  mesures terminées restent disponibles après repositionnement.
 - **q** arrête la voiture, applique les meilleurs offsets mesurés et
   les enregistre dans le YAML après acquittement du STM32. Les sens
   encore sans mesure conservent leur offset. Un arrêt anticipé peut
@@ -442,7 +441,7 @@ Le budget `distance_max_m` (2 m par défaut) délimite la zone le long du
 cap initial, arrêt compris. Le nœud estime la position à partir de la
 fourche et du gyro, alterne les sens et attend l'arrêt avant de changer
 d'offset ou de sens. Les actions ROS `~/armer`, `~/arreter` et
-`~/enregistrer` correspondent à **Entrée**, **x** et **q**.
+`~/enregistrer` correspondent au démarrage, à la pause et à l’enregistrement.
 
 Les candidats initiaux sont relatifs à l'offset de chaque sens
 (`variations_deg`, par défaut `[-1, 0, 1]`). Ensuite le nœud teste un
@@ -464,6 +463,54 @@ sur lidar ou sonar. `detection_obstacles:=true` réactive les arrêts
 sur distance (et exige le sonar actif pour le recul). Les limites de
 distance, de durée et de cap (`cap_max_deg`, 25° par défaut) et l'arrêt
 sur perte de la télémétrie ou de l'IMU restent actifs.
+
+### Calibration de l’asservissement en vitesse
+
+Sur une piste rectiligne dégagée, démarrer le bridge puis lancer le
+nœud dans un terminal interactif. Au départ, orienter la voiture le
+long de la piste, avec la distance indiquée libre devant elle.
+
+```sh
+ros2 run low_level calibration_propulsion.py --ros-args \
+  -p profil:=Sorbonne1 -p distance_max_m:=4.0
+```
+
+- **Entrée** lance la campagne ou demande une pause pendant un passage.
+  Après confirmation de l’immobilité, replacer la voiture avec la distance
+  libre dans le sens annoncé et appuyer sur **Entrée** pour reprendre.
+- **q** arrête le passage en cours, applique les gains retenus et les
+  enregistre après acquittement dans le profil YAML. Avant la fin de la
+  validation, les gains de référence sont conservés. Une installation
+  `--symlink-install` permet de viser le YAML source. Sinon, indiquer son
+  chemin avec `fichier_profil`.
+
+La campagne mesure d’abord la référence sur **+0,3, +0,9, +1,5, +2,1 m/s**
+et **−0,3, −0,6, −0,9, −1,2 m/s**. Elle compare ensuite les candidats Kp
+sur +0,9 et −0,6 m/s en gardant Kp/Ti constant, puis les candidats Ti
+sur ±0,3 m/s avec Kp fixe. `repetitions` vaut 2 pour les comparaisons,
+`validations` vaut 3 pour le contrôle final et les variations initiales
+sont de ±20 %. Le nœud applique les candidats à l’arrêt et active le
+diagnostic du STM32 pour la campagne. Lancer une seule source de commande
+sur `/cmd_ackermann` pendant l’essai. Arrêter la téléopération et les
+autres nœuds de conduite avant de démarrer la calibration.
+
+La distance couvre chaque branche, arrêt compris. Le nœud réutilise
+l’impulsion de freinage avant de la téléopération et apprend la distance
+d’arrêt observée à mesure que la vitesse augmente. La valeur de `frein`
+du profil est conservée. Le parcours repose sur la zone dégagée par
+l’opérateur. Une perte de télémétrie, de diagnostic ou un écart de cap
+interrompt l’essai.
+
+Pour analyser un essai à partir du terminal, transmettre les lignes
+`CAMPAGNE_PROPULSION`, `PASSAGE_PROPULSION`,
+`DISTANCE_INSUFFISANTE_PROPULSION`, `VALIDATION_PROPULSION` et
+`ENREGISTREMENT_PROPULSION`. Inclure aussi `ECHEC_PROPULSION` si la
+campagne échoue. Les données comprennent les gains, le temps et
+la distance pour atteindre 90 % de la consigne, l’erreur de suivi, le
+dépassement, la distance d’arrêt et la tension batterie. Chaque point de
+`trace` contient le temps, la distance, la vitesse, l’état ESC, la
+commande et l’intégrale. Le CSV annoncé au démarrage conserve les
+mesures détaillées.
 
 ### Récupération du bus I²C
 

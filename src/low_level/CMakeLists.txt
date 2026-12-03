@@ -18,6 +18,7 @@ install(PROGRAMS
   low_level/odom.py
   low_level/calibration_direction.py
   low_level/calibration_direction2.py
+  low_level/calibration_propulsion.py
   DESTINATION lib/${PROJECT_NAME}
 )
 ament_get_python_install_dir(PYTHON_INSTALL_DIR)

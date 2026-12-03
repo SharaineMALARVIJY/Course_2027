@@ -6,14 +6,12 @@ import math
 import os
 import select
 from statistics import median
-import sys
-import termios
 import time
-import tty
 
 from std_srvs.srv import Trigger
 
-from calibration_direction import CalibrationDirection, DISTANCE_DEPART_M, DISTANCE_MESURE_M, main
+from calibration_direction import CalibrationDirection, DISTANCE_DEPART_M, DISTANCE_MESURE_M
+from course_2027_mouvement import lancer_interactif
 
 
 class SerieDirection:
@@ -127,7 +125,7 @@ class CalibrationDirection2(CalibrationDirection):
         self.y = 0.0
         self.cap = 0.0
         self.create_service(Trigger, '~/enregistrer', self.enregistrer)
-        self.get_logger().info('Entrée pour démarrer ou reprendre | x pour repositionner | q pour enregistrer et quitter.')
+        self.get_logger().info('Entrée pour démarrer, demander le repositionnement ou reprendre | q pour enregistrer et quitter.')
 
     def journal_passage(self, message, normal=True):
         if not normal:
@@ -209,7 +207,7 @@ class CalibrationDirection2(CalibrationDirection):
             self.traiter_arret_operateur()
 
     def arreter(self, _request, response):
-        self.demander_arret('x')
+        self.demander_arret('pause')
         response.success = True
         response.message = 'Pause demandée. Repositionner après confirmation de l’immobilité.'
         return response
@@ -236,7 +234,7 @@ class CalibrationDirection2(CalibrationDirection):
             self.get_logger().warn('Immobilité non confirmée. Attendre avant de repositionner ou d’enregistrer.')
             self.etat = 'attente'
             return
-        if action == 'x':
+        if action == 'pause':
             self.reprendre_origine = True
             self.etat = 'attente'
             self.get_logger().info('Voiture arrêtée. Repositionner avec la distance libre devant, puis appuyer sur Entrée.')
@@ -268,11 +266,15 @@ class CalibrationDirection2(CalibrationDirection):
 
     def cycle(self):
         if self.clavier is not None and select.select([self.clavier], [], [], 0)[0]:
-            for touche in os.read(self.clavier, 32):
-                if touche in (ord('x'), ord('q')):
-                    self.demander_arret(chr(touche))
-                elif touche in (10, 13) and self.etat == 'attente' and not self.annule:
+            touches = os.read(self.clavier, 32)
+            if b'q' in touches:
+                self.demander_arret('q')
+            elif b'\n' in touches or b'\r' in touches:
+                # Pendant un passage ou sa préparation, la même touche demande d'abord la pause.
+                if self.etat == 'attente' and self.action is None and not self.annule:
                     self.enchainer = True
+                elif self.etat in ('palier', 'arret', 'application', 'biais') and self.action is None:
+                    self.demander_arret('pause')
         if self.etat == 'attente' and self.enchainer:
             self.enchainer = False
             reponse = self.armer(None, Trigger.Response())
@@ -306,7 +308,10 @@ class CalibrationDirection2(CalibrationDirection):
         self.etat = 'attente'
         if (self.raison != 'fin de passage' or not 0 <= self.x <= self.reglages['distance_max_m']
                 or self.phase != 'transit' and self.distance_mesuree < DISTANCE_MESURE_M):
-            self.get_logger().warn(f'Passage écarté ({self.raison}). Appuyer sur x pour repositionner ou sur q pour enregistrer.')
+            self.reprendre_origine = True
+            self.get_logger().warn(
+                f'Passage écarté ({self.raison}). Replacer la voiture, puis Entrée pour reprendre ou q pour enregistrer.'
+            )
             return
         if self.phase != 'transit':
             self.noter_passage()
@@ -339,16 +344,7 @@ class CalibrationDirection2(CalibrationDirection):
 
 
 def lancer():
-    if not sys.stdin.isatty():
-        main(CalibrationDirection2)
-        return
-    clavier = sys.stdin.fileno()
-    configuration = termios.tcgetattr(clavier)
-    try:
-        tty.setcbreak(clavier)
-        main(lambda: CalibrationDirection2(clavier))
-    finally:
-        termios.tcsetattr(clavier, termios.TCSADRAIN, configuration)
+    lancer_interactif(CalibrationDirection2)
 
 
 if __name__ == '__main__':

@@ -7,7 +7,10 @@ import json
 import math
 from pathlib import Path
 import signal
+import sys
+import termios
 import time
+import tty
 
 from ackermann_msgs.msg import AckermannDrive
 from low_level.msg import Stm32Telemetry
@@ -48,7 +51,7 @@ def distance_lidar(scan, demi_largeur, cap):
 
 
 class EssaiPropulsion(Node):
-    def __init__(self, nom_noeud='essai_propulsion', valeurs_initiales=None):
+    def __init__(self, nom_noeud='essai_propulsion', valeurs_initiales=None, *, utiliser_lidar=True):
         super().__init__(nom_noeud)
         defaults = {
             'vitesse': 0.4,
@@ -104,10 +107,11 @@ class EssaiPropulsion(Node):
 
         self.commandes = self.create_publisher(AckermannDrive, '/cmd_ackermann', 1)
         self.create_subscription(Stm32Telemetry, '/stm32', self.telemetrie, 1)
-        self.create_subscription(
-            LaserScan, p['topic_scan'], self.scan,
-            QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT),
-        )
+        if utiliser_lidar:
+            self.create_subscription(
+                LaserScan, p['topic_scan'], self.scan,
+                QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT),
+            )
         self.topic_profil = '/bridge_stm32/profil_applique'
         self.create_subscription(
             String, self.topic_profil, self.profil_recu,
@@ -333,3 +337,17 @@ def main(classe_noeud=EssaiPropulsion):
         rclpy.try_shutdown()
         for sig, gestionnaire in precedent.items():
             signal.signal(sig, gestionnaire)
+
+
+def lancer_interactif(classe_noeud):
+    """Lire les touches sans attendre Entrée et rendre son état au terminal en sortie."""
+    if not sys.stdin.isatty():
+        main(classe_noeud)
+        return
+    clavier = sys.stdin.fileno()
+    configuration = termios.tcgetattr(clavier)
+    try:
+        tty.setcbreak(clavier)
+        main(lambda: classe_noeud(clavier))
+    finally:
+        termios.tcsetattr(clavier, termios.TCSADRAIN, configuration)
