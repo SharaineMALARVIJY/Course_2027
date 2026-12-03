@@ -1,17 +1,23 @@
 # Course 2027
 
-### Voiture réelle
 
-Le [guide du paquet low_level](src/low_level/README.md) couvre le lancement
-sur la Pi, le profil Sorbonne1, la télémétrie typée `/stm32` et l’odométrie.
-Il décrit aussi la [calibration de la direction](src/low_level/README.md#calibrer-la-direction)
-et la [calibration de l’asservissement](src/low_level/README.md#calibration-de-lasservissement-en-vitesse).
+## Voiture réelle
 
-### Installation sur macOS en natif
+| Besoin | Guide |
+| --- | --- |
+| Installer les paquets sur la Raspberry Pi, démarrer le lidar et le bridge, vérifier la télémétrie ou calibrer le véhicule | [Interface ROS 2 · low_level](src/low_level/README.md) |
+| Piloter au clavier | [Téléopération · high_level](src/high_level/README.md) |
+| Compiler ou flasher la carte, comprendre l’asservissement et les conversions des capteurs | [Firmware STM32](stm32/README.md) |
+| Identifier une référence matérielle | [Composants des voitures](docs/car%20components.md) |
 
-Pour installer **ROS 2 Jazzy** et **Webots** en natif sur Mac Apple Silicon (sans VM ni Docker), suivez les scripts et guides (installation automatisée) sur ce dépôt :
-👉 [floriantholin/ros2-jazzy-webots-macos](https://github.com/floriantholin/ros2-jazzy-webots-macos)
+Un nœud de conduite doit envoier les consignes sur `/cmd_ackermann`.
+Le bridge les transmet au STM32, qui pilote la direction et la propulsion. 
 
+Les données du stm32 (dont la vitesse mesurée) sont publiées dans `/stm32`. Le type s'obtient avec cet import : `from low_level.msg import Stm32Telemetry`.
+
+La [synthèse fonctionnelle](docs/evolutions-fonctionnelles-stm32-et-bridge.md) documente les évolutions fonctionelles du firmware du stm32 depuis celui de la rosconf_fr_2026.
+
+## Simulation
 
 ### Changer les perfs
 
@@ -53,3 +59,11 @@ ros2 run car_rosconfr simple_reactive_with_recovery_node
 ```
 
 
+# Divers
+
+
+Les programmes de la ROSCon FR 2026 sont dans
+[`archive_rosconfr2026/`](archive_rosconfr2026/README.md).
+
+Pour installer ROS 2 Jazzy et Webots en natif sur Mac Apple Silicon,
+voir le [guide d’installation macOS](https://github.com/floriantholin/ros2-jazzy-webots-macos).

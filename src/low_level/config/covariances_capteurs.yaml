@@ -1,0 +1,116 @@
+# Inventaire des covariances.
+# null indique qu'aucune covariance mesurée ou configurée n'a été trouvée pour le système actuel.
+# Les chiffres constructeur et les estimations de bruit sont documentaires.
+
+historique_2026:
+  imu_bno055:
+    source: https://github.com/SharaineMALARVIJY/Course_2027/blob/bdf287350a75a3d1e5fc204536b9a825ef9e6536/stm32/oldstm32.py
+    interface: sensor_msgs/msg/Imu
+    repere: base_link
+    ordre_axes: [x, y, z]
+    statut: "Valeurs déclarées dans l'ancien nœud SPI, sans validation expérimentale documentée."
+    orientation:
+      unite: rad²
+      matrice:
+        - [1.0e-6, 0.0, 0.0]
+        - [0.0, 1.0e-6, 0.0]
+        - [0.0, 0.0, 0.01]
+    vitesse_angulaire:
+      unite: (rad/s)²
+      matrice:
+        - [1.0e-6, 0.0, 0.0]
+        - [0.0, 1.0e-6, 0.0]
+        - [0.0, 0.0, 0.01]
+    acceleration_lineaire:
+      unite: (m/s²)²
+      matrice:
+        - [0.1, 0.0, 0.0]
+        - [0.0, 0.1, 0.0]
+        - [0.0, 0.0, 0.1]
+
+
+fiches_constructeurs:
+  inventaire: docs/car components.md
+  interpretation: "Une résolution, une limite d’erreur et un écart-type décrivent des grandeurs différentes. Une covariance du véhicule dépend aussi du montage, du traitement et des conditions d’essai."
+
+  bosch_bno055:
+    source: https://www.bosch-sensortec.com/media/boschsensortec/downloads/datasheets/bst-bno055-ds000.pdf
+    section: "Caractéristiques électriques du BNO055, tableaux accéléromètre, gyroscope et magnétomètre"
+    gyroscope:
+      bande_passante_hz: 47
+      densite_bruit_deg_s_par_racine_hz: 0.014
+      bruit_rms_typique_deg_s: 0.1
+      bruit_rms_maximal_deg_s: 0.3
+      estimation_bruit_seul:
+        hypothese: "Bruit centré, identique et indépendant sur les trois axes, aux conditions constructeur à 47 Hz. Conversion du RMS en variance par (0.1 × π / 180)²."
+        axes: [x, y, z]
+        unite: (rad/s)²
+        matrice:
+          - [3.04617420e-06, 0.0, 0.0]
+          - [0.0, 3.04617420e-06, 0.0]
+          - [0.0, 0.0, 3.04617420e-06]
+        usage_actuel: "Seul Z est transmis par le STM32. La valeur Z est une estimation de bruit dans les conditions de la fiche, sans validation sur le véhicule."
+    accelerometre:
+      densite_bruit_typique_micro_g_par_racine_hz: 150
+      densite_bruit_maximale_micro_g_par_racine_hz: 190
+      conditions: "Plage ±2 g, mode normal, 25 °C, alimentation nominale."
+      variance_bruit_blanc_par_axe: "(150e-6 × 9.80665)² × B_eq, en (m/s²)², pour une bande équivalente de bruit B_eq en Hz."
+      covariance_acceleration_lineaire_fusionnee: null
+      observation: "La densité concerne l'accéléromètre brut. Le STM32 transmet l'accélération linéaire issue de la fusion. Sa bande équivalente de bruit ne se déduit pas de la cadence UART."
+    orientation:
+      exactitude_cap_magnetometre_deg: 2.5
+      conditions: "Valeur ±, à 25 °C, champ magnétique horizontal de 30 µT, capteur calibré et compensation d'inclinaison idéale."
+      covariance_orientation_fusionnee: null
+
+  slamtec_rplidar_c1:
+    source: https://www.slamtec.com/en/c1/spec
+    fiche_detaillee: https://bucket-download.slamtec.com/2d4664be9f9f5c748f3b608f2cf1862962b168eb/SLAMTEC_rplidar_datasheet_C1_v1.1_en.pdf#page=9
+    exactitude_distance_plus_ou_moins_m: 0.030
+    resolution_distance_m: 0.015
+    conditions_exactitude: "25 °C, cible de réflectivité 10 à 90 %."
+    variance_distance: null
+
+  devantech_srf10:
+    source: https://www.robot-electronics.co.uk/products/sensors/ultrasonics/srf10-ultra-small-range-finder.html
+    faq_constructeur: https://robot-electronics.co.uk/htm/sonar_faq.htm
+    plage_m: [0.03, 6.0]
+    pas_sortie_firmware_m: 0.01
+    exactitude_indicative_famille_m: [0.03, 0.04]
+    variance_distance: null
+    observation: "La FAQ commune aux télémètres ultrasonores annonce 3 à 4 cm d'exactitude et décrit la dépendance à l'écho."
+
+  tt_opb815l_opb815wz:
+    source: https://www.ttelectronics.com/TTElectronics/media/ProductFiles/Datasheet/OPB815.pdf
+    mesure: "Détection du passage à travers la fente. Le firmware calcule la vitesse depuis les intervalles entre fronts."
+    variance_vitesse: null
+    observation: "La variance de vitesse dépend du disque, de l'horodatage, de la transmission et, pour la vitesse au sol, du glissement."
+
+  st_stm32g431kbt6u:
+    source: https://www.st.com/resource/en/datasheet/stm32g431k6.pdf
+    section: "DS12589, caractéristiques de l’ADC"
+    resolution_adc_bits: 12
+    coefficient_firmware_mv_par_point: 2.53
+    variance_tension_batterie: null
+    observation: "La fiche spécifie des erreurs ADC en LSB selon les conditions de conversion. La variance de la chaîne batterie inclut aussi le pont diviseur, la référence et le bruit électrique en roulage."
+
+  raspberry_pi_camera:
+    source: https://www.raspberrypi.com/documentation/accessories/camera.html
+    modele: null
+    covariance: null
+    observation: "La liste du véhicule indique Raspberry Pi sans référence de module. Une éventuelle covariance de mesure visuelle dépend aussi de la calibration et du traitement utilisé."
+
+  sharp_gp2y0a41sk0f:
+    equipement: anciennes_voitures
+    source: https://global.sharp/products/device/lineup/selection/opto/haca/diagram.html
+    plage_m: [0.04, 0.30]
+    sortie_typique_a_30_cm_v: 0.4
+    variation_typique_de_30_a_4_cm_v: 2.25
+    variance_distance: null
+    observation: "La sortie analogique dépend de la distance et de la cible. La courbe tension-distance et le bruit de la chaîne d'acquisition sont nécessaires pour estimer la variance."
+
+  slamtec_rplidar_a2m12:
+    equipement: anciennes_voitures
+    source: https://wiki.slamtec.com/download/attachments/83066883/LD310_SLAMTEC_rplidar_datasheet_A2M12_v1.0_en.pdf
+    resolution_angulaire_deg: 0.225
+    conditions: "Mode Enhanced. La résolution radiale de la triangulation varie avec la distance."
+    variance_distance: null
