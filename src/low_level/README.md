@@ -88,10 +88,9 @@ source install/setup.bash
 
 Reconstruire `low_level` après une modification du bridge, de
 l’odométrie ou de la calibration. Ajouter `tests` à la sélection si le
-paquet d’essai change. CMake installe les exécutables Python renommés sous forme
-de copies sur la Pi, même avec `--symlink-install`. Reconstruire aussi
-après une modification de `Stm32Telemetry.msg` ou l’ajout d’un nouveau
-fichier à installer.
+paquet d’essai change. Les exécutables Python de `low_level` gardent leur
+nom de fichier, extension `.py` comprise. Reconstruire aussi après une
+modification de `Stm32Telemetry.msg` ou l’ajout d’un fichier à installer.
 
 ```sh
 colcon build --symlink-install --packages-select low_level
@@ -327,7 +326,7 @@ Depuis la racine du dépôt, dans un autre terminal avec le même
 environnement ROS :
 
 ```sh
-ros2 run low_level calibration_direction --ros-args -p profil:=Sorbonne1 -p sens:=avant -p distance_max_m:=2.0 -p vitesse:=0.4
+ros2 run low_level calibration_direction.py --ros-args -p profil:=Sorbonne1 -p sens:=avant -p distance_max_m:=2.0 -p vitesse:=0.4
 ```
 
 Replacer la voiture au point de départ avant **chaque** armement. Le nœud
@@ -379,7 +378,7 @@ la place nécessaire à l'arrêt. Démarrer le bringup, puis lancer depuis
 la racine du dépôt dans un terminal interactif :
 
 ```sh
-ros2 run low_level calibration_direction2 --ros-args \
+ros2 run low_level calibration_direction2.py --ros-args \
   -p profil:=Sorbonne1 -p distance_max_m:=2.0 -p vitesse:=0.4
 ```
 

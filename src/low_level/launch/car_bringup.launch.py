@@ -32,7 +32,7 @@ def generate_launch_description():
 
     odom_node = Node(
         package='low_level',
-        executable='odom',
+        executable='odom.py',
         name='odom_node',
         output='screen',
         emulate_tty=True
