@@ -476,7 +476,8 @@ ros2 run low_level calibration_propulsion.py --ros-args \
 ```
 
 - **Entrée** lance la campagne ou demande une pause pendant un passage.
-  Après une pause demandée au clavier et confirmation de l’immobilité,
+  Le nœud se met aussi en pause si la distance restante est insuffisante.
+  Après une pause et confirmation de l’immobilité,
   replacer la voiture avec la distance libre devant, puis appuyer sur
   **Entrée**. Le premier mouvement est en avant. Si seuls des essais
   arrière restent à faire, le nœud fait d’abord un trajet de
@@ -506,7 +507,7 @@ interrompt l’essai.
 
 Pour analyser un essai à partir du terminal, transmettre les lignes
 `CAMPAGNE_PROPULSION`, `PASSAGE_PROPULSION`,
-`DISTANCE_INSUFFISANTE_PROPULSION`, `VALIDATION_PROPULSION` et
+`DISTANCE_INSUFFISANTE_PROPULSION`, `PAUSE_PROPULSION`, `VALIDATION_PROPULSION` et
 `ENREGISTREMENT_PROPULSION`. Inclure aussi `ECHEC_PROPULSION` si la
 campagne échoue. Les données comprennent les gains, le temps et
 la distance pour atteindre 90 % de la consigne, l’erreur de suivi, le

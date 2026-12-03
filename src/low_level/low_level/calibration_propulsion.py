@@ -314,11 +314,14 @@ class CalibrationPropulsion(EssaiPropulsion):
             self.finir_phase()
             return
         autres_sens = 'arriere' if self.prochain_sens == 'avant' else 'avant'
+        distances = {}
         for sens in (self.prochain_sens, autres_sens):
             passage = next((p for p in self.file if p.sens == sens), None)
             if passage is None:
                 continue
             besoin = self.reserve_arret(passage.vitesse, sens) + PALIER_S * passage.vitesse
+            distances[sens] = {'consigne_m_s': passage.consigne, 'disponible_m': self.disponible(sens),
+                               'minimum_estime_m': besoin}
             if besoin >= self.reglages['distance_max_m']:
                 self.file.remove(passage)
                 self.journal('DISTANCE_INSUFFISANTE_PROPULSION', phase=self.phase, sens=sens,
@@ -327,7 +330,7 @@ class CalibrationPropulsion(EssaiPropulsion):
                              phase_manquante='palier et arrêt')
                 return
             if self.reprise_avant and sens == 'arriere':
-                # Après un repositionnement manuel au début de la piste, rejoindre
+                # Après un repositionnement au début de la piste, rejoindre
                 # l'autre extrémité en avant si aucun palier avant n'est en attente.
                 kp, ti = self.reference['avant']
                 vitesse = VITESSES['avant'][0] if self.reglages['distance_max_m'] < 2 else 0.6
@@ -339,7 +342,8 @@ class CalibrationPropulsion(EssaiPropulsion):
             if self.disponible(sens) > besoin:
                 self.preparer_passage(passage)
                 return
-        self.prochain_sens = self.file[0].sens
+        self.journal('PAUSE_PROPULSION', motif='distance restante insuffisante sans repositionnement',
+                     phase=self.phase, passages=distances)
         self.mettre_en_pause()
 
     def preparer_passage(self, passage, transit=False):
@@ -516,15 +520,13 @@ class CalibrationPropulsion(EssaiPropulsion):
             self.prochain_sens = 'avant' if self.arriere else 'arriere'
             self.etat = 'attente'
 
-    def mettre_en_pause(self, reprise_avant=False):
+    def mettre_en_pause(self):
         self.etat, self.action, self.en_cours = 'attente', None, False
         self.passage = None
         self.position_sur_piste = False
-        self.reprise_avant = reprise_avant
-        if reprise_avant:
-            self.prochain_sens = 'avant'
-        position = 'la distance libre devant' if self.prochain_sens == 'avant' else 'la distance libre derrière'
-        self.get_logger().info(f'Véhicule arrêté. Replacer avec {position}, puis appuyer sur Entrée.')
+        self.reprise_avant = True
+        self.prochain_sens = 'avant'
+        self.get_logger().info('Véhicule arrêté. Replacer avec la distance libre devant, puis appuyer sur Entrée.')
 
     def demander_action(self, action):
         if self.action in ('sauvegarde', 'quitter'):
@@ -548,7 +550,7 @@ class CalibrationPropulsion(EssaiPropulsion):
 
     def apres_interruption(self, now):
         if self.action == 'pause':
-            self.mettre_en_pause(reprise_avant=True)
+            self.mettre_en_pause()
         elif self.action == 'quitter' and self.reference:
             # Le YAML est écrit après confirmation du profil complet, diagnostic remis à son état initial.
             self.action = 'sauvegarde'
