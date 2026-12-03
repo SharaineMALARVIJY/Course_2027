@@ -239,7 +239,7 @@ Lors d’un arrêt normal (Ctrl+C, SIGTERM ou arrêt du lancement ROS), le
 bridge cesse de relayer les commandes ROS et envoie une consigne de vitesse
 nulle. Il attend une mesure fraîche confirmant l’immobilité avant d’envoyer
 [`default_stm32`](config/default_stm32.yaml), le profil de démarrage
-embarqué affiché `--CoVAPSy 2026--`. Le STM32 vérifie aussi que l’ESC
+embarqué affiché `--Startup 2026--`. Le STM32 vérifie aussi que l’ESC
 est au neutre. Le bridge dispose de trois secondes pour confirmer
 l’immobilité et obtenir l’acquittement, avec au plus une seconde par envoi
 du profil. Il journalise le résultat puis ferme le port série.
@@ -248,19 +248,47 @@ Après un arrêt forcé (SIGKILL, coupure du bridge ou perte USB), le watchdog
 du profil actif sur le STM32 assure la mise au neutre tant que le STM32
 reste alimenté.
 
+Les gains avant et arrière sont réglables séparément dans le YAML ou par
+les paramètres ROS. Déployer le bridge et le firmware ensemble pour
+utiliser les quatre gains. La trame conserve les emplacements historiques
+de Kp et Ti pour l’avant. Après les offsets en dixièmes, elle ajoute
+`telemetrie_debug`, `kp_arriere` en millionièmes et `ti_arriere` en
+microsecondes. Le firmware continue à lire les anciennes trames.
+
+Pour une calibration, activer `telemetrie_debug` dans le profil ou avec
+`ros2 param set /bridge_stm32 telemetrie_debug true` à l’arrêt. Le STM32
+ajoute l’état ESC, la commande normalisée et l’intégrale du PI à la
+télémétrie UART. Le bridge publie ces champs sur `/stm32_debug` avec le
+même horodatage que `/stm32`. L’option est désactivée par défaut.
+
+Pour vérifier le diagnostic, laisser la voiture à l’arrêt et observer les
+deux topics depuis un autre terminal pendant que le bridge tourne.
+
+```sh
+ros2 param set /bridge_stm32 telemetrie_debug true
+ros2 topic echo --once /stm32_debug
+ros2 param set /bridge_stm32 telemetrie_debug false
+```
+
+Le message [`Stm32Debug`](msg/Stm32Debug.msg) définit les valeurs de
+`etat_esc`. `commande` et `integrale` sont des valeurs normalisées,
+transmises en millièmes sur l’UART. Une fois l’option désactivée,
+`/stm32_debug` cesse de recevoir des messages et `/stm32` continue à
+publier. Le type ROS de `/stm32` reste identique.
+
 | Paramètre ROS | Valeur Sorbonne1 | Valeurs acceptées par le bridge |
 | --- | --- | --- |
 | `nom_affiche` | `-Sorbonne1 2027-` | 1 à 16 caractères ASCII imprimables, virgule exclue |
-| `kp` | 0,050 | Décimal de 0 à 1 inclus |
-| `ti` | 0,4 s | Décimal de 0,05 à 10 s inclus |
+| `kp_avant`, `kp_arriere` | 0,050 / 0,050 | Décimaux de 0 à 1 inclus |
+| `ti_avant`, `ti_arriere` | 0,400 / 0,200 s | Décimaux de 0,05 à 10 s inclus |
 | `direction_centre_deg` | 0° | Entier, strictement entre les deux butées |
-| `direction_offset_avant_deg`, `direction_offset_arriere_deg` | −3° / −3° | Deux nombres de −25° à +25° inclus, au dixième de degré |
+| `direction_offset_avant_deg`, `direction_offset_arriere_deg` | −3,5° / −7,5° | Deux nombres de −25° à +25° inclus, au dixième de degré |
 | `direction_gauche_deg` | +28° | Entier avec `centre < gauche ≤ +30°` |
 | `direction_droite_deg` | −21° | Entier avec `−30° ≤ droite < centre` |
 | `watchdog_ms` | 500 ms | Entier de 100 à 10 000 ms inclus |
 | `fourche_filtre_us` | 20 µs | Durée basse minimale acceptée par la fourche, entier de 1 à 100 µs |
-| `sonar_actif` | `true` | Booléen `true` ou `false` |
-| `Gain_Ki_Reverse` | 2,0 | Multiplicateur du gain intégral arrière, de 0,000001 à 99,999999 |
+| `sonar_actif` | `false` | Booléen `true` ou `false` |
+| `telemetrie_debug` | `false` | Booléen `true` ou `false` |
 | `anticipation_max` | 0,040 | Commande normalisée de 0 à 1, commune aux deux sens |
 | `anticipation_facteur` | 0,16 par m/s | De 0 à 99,999999, commun aux deux sens |
 | `integrale_max_avant`, `integrale_max_arriere` | 1,000 / 0,300 | Magnitude maximale de l’intégrale, de 0 à 1 |
@@ -295,7 +323,7 @@ de `/stm32` restent identiques.
 À l’arrêt, on peut modifier un champ à la demande :
 
 ```sh
-ros2 param set /bridge_stm32 kp 0.060
+ros2 param set /bridge_stm32 kp_avant 0.060
 ros2 param set /bridge_stm32 fourche_filtre_us 20
 ros2 param set /bridge_stm32 sonar_actif true
 ros2 param set /bridge_stm32 sonar_actif false
@@ -310,7 +338,7 @@ lancement, modifier le YAML.
 ### Sonar SRF10
 
 Au démarrage, le SRF10 est désactivé. Il reste désactivé si le profil
-chargé omet `sonar_actif`. Le profil Sorbonne1 active le sonar.
+chargé omet `sonar_actif`. Le profil Sorbonne1 le laisse désactivé.
 
 Une fois le sonar activé, le STM32 déclenche une mesure toutes les
 100 ms et lit le résultat après au moins 65 ms. La boucle principale
@@ -457,9 +485,9 @@ courante. Les boutons servent uniquement à la navigation.
 | Page | Contenu |
 | --- | --- |
 | Conduite | Profil, vitesse mesurée, consigne, batterie et état ESC |
-| Capteurs | Sonar, cap Yaw, vitesse de rotation Gz et accélération longitudinale Ax |
-| Asservissement | État ESC, commande normalisée (par exemple `Cmd=-1.00`), écart de vitesse, intégrale avec sa borne |
-| Réglages PI | Kp, Ti avant et arrière sur une seule ligne (`Ti A/R`), maximum et facteur d’anticipation |
+| Capteurs | Débit de télémétrie UART en Hz, sonar, cap Yaw, vitesse de rotation Gz et accélération longitudinale Ax |
+| Asservissement | État ESC, commande normalisée avec PWM en µs, écart de vitesse, intégrale avec sa borne |
+| Gains | Kp et Ti affichés en colonnes AV et AR, maximum et facteur d’anticipation |
 | ESC / Sécurité | Watchdog, commande de frein, durée minimale du freinage et seuil du filtre de la fourche |
 | Direction | Offsets avant et arrière, butées gauche et droite du profil chargé |
 
@@ -469,7 +497,10 @@ la page Capteurs, le `x` du sonar correspond à `range_valid=false` et
 les trois marques IMU à `imu_valid=false`. Quand le sonar est désactivé,
 la ligne affiche `disabled` avec le `x`. Le firmware prépare uniquement
 le contenu de la page active et répartit les transferts de l’écran
-sur plusieurs créneaux de télémétrie. Hors traction, l’écart et
+sur plusieurs créneaux de télémétrie. La page Capteurs compte les
+émissions UART et actualise la fréquence une fois par seconde. Elle
+indique la cadence du STM32, distincte de la cadence ROS de la Pi.
+Hors traction, l’écart et
 l’intégrale restent affichés avec `PI inactif`. Les deux valeurs de
 `Ti` restent visibles sur la page Réglages PI, même au neutre.
 
@@ -499,9 +530,11 @@ Le PI agit sur la vitesse en valeur absolue. L’intégrale est remise à
 zéro en quittant la traction, lors d’un changement d’état et à
 l’application d’un profil. Le firmware bloque l’accumulation vers la
 saturation et borne séparément l’intégrale et la commande pour chaque
-sens. L’anticipation est commune aux deux sens. Le `Ti` effectif vaut
-`Ti` en avant et `Ti / Gain_Ki_Reverse` en arrière, soit 0,400 s et
-0,200 s avec Sorbonne1. Le réglage `frein=-1.0` rétablit l’impulsion
+sens. L’anticipation est commune aux deux sens. Sorbonne1 utilise un
+`Kp` de 0,050 dans les deux sens et des `Ti` de 0,400 s en avant et
+0,200 s en arrière. Pour un ancien YAML, le bridge reprend `kp` dans les
+deux sens, `ti` en avant et `ti / Gain_Ki_Reverse` en arrière. Le
+réglage `frein=-1.0` rétablit l’impulsion
 historique de 1 000 µs.
 
 Sur les deux derniers paliers en charge de trois secondes à ±0,250 m/s,

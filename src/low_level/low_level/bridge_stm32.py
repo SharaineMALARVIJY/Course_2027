@@ -18,15 +18,16 @@ import sys
 import time
 import math
 import re # pour la lecture
-from low_level.msg import Stm32Telemetry
+from low_level.msg import Stm32Debug, Stm32Telemetry
 
 
-TELEMETRIE_MAX_OCTETS = 128
+TELEMETRIE_MAX_OCTETS = 160
 CHAMPS_UART = (
     'speed_mm_s', 'battery_mv', 'qx', 'qy', 'qz', 'qw',
     'gyro_brut', 'accel_x_brut', 'accel_y_brut', 'imu_valid',
     'range_mm', 'range_valid', 'speed_sign_confirmed',
 )
+FIN_TELEMETRIE = 1 + len(CHAMPS_UART)
 LECTURE_MAX_OCTETS = 512
 GYRO_RAD_S_PAR_POINT = math.pi / (180.0 * 16.0)
 PUBLICATION_HZ_MIN = 20
@@ -40,7 +41,6 @@ ECHELLE_PROFIL = 1_000_000
 # Le récepteur accepte jusqu'à huit chiffres décimaux par champ numérique.
 PROFIL_MAX_TRANSMISSIBLE = 99_999_999 / ECHELLE_PROFIL
 ASSERVISSEMENT_DEFAUT = {
-    'Gain_Ki_Reverse': 2.0,
     'anticipation_max': 0.04,
     'anticipation_facteur': 0.16,
     'integrale_max_avant': 1.0,
@@ -58,8 +58,10 @@ def type_profil_valide(nom, valeur):
 
 PROFIL_DEFAUT = {
     'nom_affiche': '--CoVAPSy 2026--',
-    'kp': 0.050,
-    'ti': 0.4,
+    'kp_avant': 0.050,
+    'kp_arriere': 0.050,
+    'ti_avant': 0.4,
+    'ti_arriere': 0.2,
     'direction_centre_deg': 0,
     'direction_offset_avant_deg': -3,
     'direction_offset_arriere_deg': -3,
@@ -68,6 +70,7 @@ PROFIL_DEFAUT = {
     'watchdog_ms': 2000,
     'fourche_filtre_us': 20,
     'sonar_actif': False,
+    'telemetrie_debug': False,
     'vitesse_max_avant_m_s': 4.0,
     'vitesse_max_arriere_m_s': 2.0,
     **ASSERVISSEMENT_DEFAUT,
@@ -88,14 +91,23 @@ def charger_profil(nom_profil):
         raise FileNotFoundError(f"Profil {nom_profil!r} introuvable : {fichier}")
 
     parametres = parameter_dict_from_yaml_file(str(fichier), target_nodes=['bridge_stm32'])
-    profil = {}
-    for nom, defaut in PROFIL_DEFAUT.items():
-        champ = parametres.get(nom)
-        # Un ancien YAML peut encore définir un offset commun aux deux sens.
-        if champ is None and nom in OFFSETS_DIRECTION:
-            champ = parametres.get('direction_offset_deg')
-        profil[nom] = Parameter.from_parameter_msg(champ).value if champ is not None else defaut
-    return profil
+    valeurs = {nom: Parameter.from_parameter_msg(champ).value for nom, champ in parametres.items()}
+    # Compléter les champs directionnels des anciens fichiers YAML.
+    for ancien, champs in (
+        ('direction_offset_deg', OFFSETS_DIRECTION),
+        ('kp', ('kp_avant', 'kp_arriere')),
+        ('ti', ('ti_avant',)),
+    ):
+        if ancien in valeurs:
+            for champ in champs:
+                valeurs.setdefault(champ, valeurs[ancien])
+    if 'ti_arriere' not in valeurs and ('ti' in valeurs or 'Gain_Ki_Reverse' in valeurs):
+        ti = valeurs.get('ti_avant', PROFIL_DEFAUT['ti_avant'])
+        gain = valeurs.get('Gain_Ki_Reverse', 2.0)
+        if type(gain) is not float or not 1 / ECHELLE_PROFIL <= gain <= PROFIL_MAX_TRANSMISSIBLE or type(ti) is not float:
+            raise ValueError(f"Anciens gains PI invalides dans {fichier}")
+        valeurs['ti_arriere'] = ti / gain
+    return {nom: valeurs.get(nom, defaut) for nom, defaut in PROFIL_DEFAUT.items()}
 
 
 class NoeudCommande(Node):
@@ -113,6 +125,7 @@ class NoeudCommande(Node):
         self._ligne_rx = bytearray()
         self._ligne_rx_trop_longue = False
         self.publisher_stm32 = self.create_publisher(Stm32Telemetry, 'stm32', 10)
+        self.publisher_debug = None
         self._derniere_mesure = None
         self._mesure_imu_invalide = None
 
@@ -177,7 +190,6 @@ class NoeudCommande(Node):
             return False
 
         nom = profil['nom_affiche']
-        kp, ti = profil['kp'], profil['ti']
         centre = profil['direction_centre_deg']
         offset_avant = profil['direction_offset_avant_deg']
         offset_arriere = profil['direction_offset_arriere_deg']
@@ -187,7 +199,8 @@ class NoeudCommande(Node):
         fourche_filtre_us = profil['fourche_filtre_us']
         sonar_actif = profil['sonar_actif']
         gains_valides = (
-            1 / ECHELLE_PROFIL <= profil['Gain_Ki_Reverse'] <= PROFIL_MAX_TRANSMISSIBLE
+            all(0 <= profil[f'kp_{sens}'] <= 1 and 0.05 <= profil[f'ti_{sens}'] <= 10
+                for sens in ('avant', 'arriere'))
             and 0 <= profil['anticipation_facteur'] <= PROFIL_MAX_TRANSMISSIBLE
             and all(0 <= profil[champ] <= 1 for champ in (
                 'anticipation_max', 'integrale_max_avant', 'integrale_max_arriere',
@@ -203,7 +216,6 @@ class NoeudCommande(Node):
         )
         if not (0.001 <= vitesse_max_avant <= 95.999 and 0.001 <= vitesse_max_arriere <= 4.0
                 and gains_valides and re.fullmatch(r'[ -~]{1,16}', nom) and ',' not in nom
-                and 0 <= kp <= 1 and 0.05 <= ti <= 10
                 and -30 <= droite < centre < gauche <= 30
                 and offsets_valides
                 and 100 <= watchdog <= 10000 and 1 <= fourche_filtre_us <= 100):
@@ -216,15 +228,18 @@ class NoeudCommande(Node):
                                   for champ in ASSERVISSEMENT_DEFAUT if champ != 'frein')
         frein = round(profil['frein'] * ECHELLE_PROFIL)
         avant_ddeg, arriere_ddeg = round(offset_avant * 10), round(offset_arriere * 10)
-        # Laisser les profils entiers compatibles avec l'ancien firmware.
-        offsets_fins = (
-            f',{avant_ddeg},{arriere_ddeg}' if avant_ddeg % 10 or arriere_ddeg % 10 else ''
-        )
+        kp_av, kp_ar = (round(profil[f'kp_{sens}'] * ECHELLE_PROFIL) for sens in ('avant', 'arriere'))
+        ti_av, ti_ar = (round(profil[f'ti_{sens}'] * ECHELLE_PROFIL) for sens in ('avant', 'arriere'))
+        # Garder le champ historique à sa place. Les gains arrière explicites
+        # sont envoyés en fin de trame, après le bit de télémétrie debug.
+        gain_ki_historique = 2 * ECHELLE_PROFIL
         trame = (
-            f'p,{self._profil_id},{round(kp * ECHELLE_PROFIL)},{round(ti * ECHELLE_PROFIL)},'
+            f'p,{self._profil_id},{kp_av},{ti_av},'
             f'{centre},{int(offset_avant)},{gauche},{droite},{watchdog},{nom},{int(sonar_actif)},'
-            f'{asservissement},1000000,1000000,{frein},{int(offset_arriere)},{fourche_filtre_us},'
-            f'{round(vitesse_max_avant * 1000)},{round(vitesse_max_arriere * 1000)}{offsets_fins}\r'
+            f'{gain_ki_historique},{asservissement},1000000,1000000,{frein},'
+            f'{int(offset_arriere)},{fourche_filtre_us},'
+            f'{round(vitesse_max_avant * 1000)},{round(vitesse_max_arriere * 1000)},'
+            f'{avant_ddeg},{arriere_ddeg},{int(profil["telemetrie_debug"])},{kp_ar},{ti_ar}\r'
         ).encode('ascii')
         # Le résultat de la transmission est incertain jusqu'à l'accusé du STM32.
         if not self._arret:
@@ -358,10 +373,16 @@ class NoeudCommande(Node):
     def _decoder_trame_stm32(self, trame):
         """Mettre de côté la dernière trame complète avec son horodatage de réception."""
         champs = trame.split(b',')
-        if champs[0] != b't' or len(champs) != len(CHAMPS_UART) + 1:
+        if champs[0] != b't' or len(champs) not in (FIN_TELEMETRIE, FIN_TELEMETRIE + 3):
             return
         try:
             mesures = dict(zip(CHAMPS_UART, map(int, champs[1:])))
+            if len(champs) > FIN_TELEMETRIE:
+                # Le suffixe debug appartient au même échantillon UART.
+                etat, commande, integrale = map(int, champs[FIN_TELEMETRIE:])
+                if not (0 <= etat <= 8 and -1000 <= commande <= 1000 and -1000 <= integrale <= 1000):
+                    return
+                mesures['debug'] = (etat, commande, integrale)
         except ValueError:
             return
 
@@ -404,7 +425,16 @@ class NoeudCommande(Node):
         msg.range_m = mesures['range_mm'] / 1000.0
         msg.range_valid = bool(mesures['range_valid'])
         self.publisher_stm32.publish(msg)
-
+        if 'debug' in mesures:
+            # Créer l’éditeur au premier diagnostic pour éviter son coût en mode normal.
+            if self.publisher_debug is None:
+                self.publisher_debug = self.create_publisher(Stm32Debug, 'stm32_debug', 10)
+            etat, commande, integrale = mesures['debug']
+            debug = Stm32Debug(
+                header=msg.header, etat_esc=etat,
+                commande=commande / 1000.0, integrale=integrale / 1000.0,
+            )
+            self.publisher_debug.publish(debug)
 
     def _restaurer_default_stm32(self):
         """Effectuer la transaction UART une fois le traitement des callbacks ROS terminé."""

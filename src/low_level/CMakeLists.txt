@@ -8,6 +8,7 @@ find_package(rosidl_default_generators REQUIRED)
 find_package(std_msgs REQUIRED)
 
 rosidl_generate_interfaces(${PROJECT_NAME}
+  "msg/Stm32Debug.msg"
   "msg/Stm32Telemetry.msg"
   DEPENDENCIES geometry_msgs std_msgs
 )

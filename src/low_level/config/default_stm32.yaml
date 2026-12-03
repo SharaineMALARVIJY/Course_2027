@@ -1,19 +1,21 @@
 bridge_stm32:
   ros__parameters:
-    nom_affiche: "--CoVAPSy 2026--"
-    kp: 0.050
-    ti: 0.4
+    nom_affiche: "--Startup 2026--"
+    kp_avant: 0.050
+    kp_arriere: 0.050
+    ti_avant: 0.400
+    ti_arriere: 0.200
     direction_centre_deg: 0
-    direction_offset_avant_deg: -3
-    direction_offset_arriere_deg: -3
+    direction_offset_avant_deg: -3.5
+    direction_offset_arriere_deg: -7.5
     direction_gauche_deg: 30
     direction_droite_deg: -30
-    watchdog_ms: 2000
+    watchdog_ms: 1000
     fourche_filtre_us: 20
     sonar_actif: false
+    telemetrie_debug: false
     vitesse_max_avant_m_s: 4.0
     vitesse_max_arriere_m_s: 2.0
-    Gain_Ki_Reverse: 2.0
     anticipation_max: 0.04
     anticipation_facteur: 0.16
     integrale_max_avant: 1.0

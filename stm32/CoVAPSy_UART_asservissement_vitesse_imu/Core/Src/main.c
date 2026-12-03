@@ -47,7 +47,7 @@
 #define DISTANCE_1_TOUR_AXE_TRANSMISSION_MM 79
 #define PROFIL_VALIDITE_MS 700U
 #define PROFIL_NOM_MAX 16
-#define UART_TRAME_MAX 168
+#define UART_TRAME_MAX 192
 #define COMMANDE_VITESSE_OFFSET 4000
 #define VITESSE_MAX_AVANT_UART_MM_S (99999 - COMMANDE_VITESSE_OFFSET)
 #define VITESSE_MAX_ARRIERE_UART_MM_S COMMANDE_VITESSE_OFFSET
@@ -63,7 +63,7 @@
 #define ESC_REARMEMENT_AVANT_MS 40U
 #define PROFIL_MICRO 1000000
 #define PROFIL_ASSERVISSEMENT_DEFAUT \
-	.gain_ki_reverse = 2.0f, .anticipation_max = 0.04f, .anticipation_facteur = 0.16f, \
+	.anticipation_max = 0.04f, .anticipation_facteur = 0.16f, \
 	.integrale_max_avant = 1.0f, .integrale_max_arriere = 0.30f, \
 	.vitesse_max_avant_mm_s = 4000, .vitesse_max_arriere_mm_s = 2000, .frein = -1.0f
 #define SENS_FOND_IMU_MS 250U
@@ -219,9 +219,8 @@
 /* USER CODE BEGIN PV */
 typedef struct {
 	char nom[PROFIL_NOM_MAX + 1];
-	float kp;
-	float ti;
-	float gain_ki_reverse;
+	float kp_avant, kp_arriere;
+	float ti_avant, ti_arriere;
 	float anticipation_max, anticipation_facteur;
 	float integrale_max_avant, integrale_max_arriere;
 	int32_t vitesse_max_avant_mm_s, vitesse_max_arriere_mm_s;
@@ -234,21 +233,26 @@ typedef struct {
 	uint32_t watchdog_ms;
 	int32_t fourche_filtre_us;
 	uint8_t sonar_actif;
+	uint8_t telemetrie_debug;
 } Profil;
 
 // Profil de démarrage utilisé jusqu’à la première configuration acceptée.
+// Garder les valeurs alignées sur config/default_stm32.yaml dans low_level.
 static Profil profil = {
-	.nom = "--CoVAPSy 2026--",
-	.kp = 0.050f,
-	.ti = 0.4f,
+	.nom = "--Startup 2026--",
+	.kp_avant = 0.050f,
+	.kp_arriere = 0.050f,
+	.ti_avant = 0.400f,
+	.ti_arriere = 0.200f,
 	.centre = 0,
-	.offset_avant_ddeg = -30,
-	.offset_arriere_ddeg = -30,
+	.offset_avant_ddeg = -35,
+	.offset_arriere_ddeg = -75,
 	.gauche = DIR_GAUCHE - DIR_MILIEU,
 	.droite = DIR_DROITE - DIR_MILIEU,
-	.watchdog_ms = 2000U,
+	.watchdog_ms = 1000U,
 	.fourche_filtre_us = FOURCHE_FILTRE_DEFAUT_US,
 	.sonar_actif = 0,
+	.telemetrie_debug = 0,
 	PROFIL_ASSERVISSEMENT_DEFAUT,
 };
 static volatile uint8_t reinitialiser_pi;
@@ -659,7 +663,7 @@ typedef struct {
 
 static uint8_t preparer_vue_ecran(VueEcran vue, char lignes[5][32],
                                   const TelemetrieEcran *mesure, const MesureImu *imu,
-                                  uint8_t imu_valide)
+                                  uint8_t imu_valide, uint32_t frequence_uart)
 {
 	static const char *const noms_esc[] = {
 		[ESC_NEUTRE] = "Neutre", [ESC_AVANT] = "Avant", [ESC_FREIN_AVANT] = "Frein",
@@ -680,7 +684,12 @@ static uint8_t preparer_vue_ecran(VueEcran vue, char lignes[5][32],
 		return mesure->signe_confirme ? 0 : 1U << 1;
 	}
 	case ECRAN_CAPTEURS:
-		snprintf(lignes[0], sizeof lignes[0], "Capteurs");
+		// 21 colonnes de 6 pixels avec profont12 sur l’écran de 128 pixels.
+		if (frequence_uart == UINT32_MAX)
+			snprintf(lignes[0], sizeof lignes[0], "%-16s --Hz", "Capteurs");
+		else
+			snprintf(lignes[0], sizeof lignes[0], "%-16s%3luHz", "Capteurs",
+			         (unsigned long)frequence_uart);
 		if (profil.sonar_actif)
 			formater_milli(lignes[1], sizeof lignes[1], "Sonar : ", mesure->distance_mm, "m");
 		else
@@ -696,13 +705,15 @@ static uint8_t preparer_vue_ecran(VueEcran vue, char lignes[5][32],
 		__disable_irq();
 		EtatEsc etat = etat_esc;
 		float sortie = commande, integrale = integrale_pi;
+		uint32_t pwm = __HAL_TIM_GET_COMPARE(&htim1, TIM_CHANNEL_1);
 		int32_t cible = commande_active ? vitesse_consigne_mm_s : 0;
 		__set_PRIMASK(primask);
 		snprintf(lignes[0], sizeof lignes[0], "Asservissement");
 		snprintf(lignes[1], sizeof lignes[1], "Etat: %s", noms_esc[etat]);
 		long commande_centiemes = lroundf(fabsf(sortie) * 100.0f);
-		snprintf(lignes[2], sizeof lignes[2], "Cmd=%s%ld.%02ld",
-		         sortie < 0.0f ? "-" : "", commande_centiemes / 100, commande_centiemes % 100);
+		snprintf(lignes[2], sizeof lignes[2], "Cmd=%s%ld.%02ld %luus",
+		         sortie < 0.0f ? "-" : "", commande_centiemes / 100, commande_centiemes % 100,
+		         (unsigned long)pwm);
 		if (etat != ESC_AVANT && etat != ESC_ARRIERE) {
 			snprintf(lignes[3], sizeof lignes[3], "Err: PI inactif");
 			snprintf(lignes[4], sizeof lignes[4], "I/borne: PI inactif");
@@ -718,20 +729,20 @@ static uint8_t preparer_vue_ecran(VueEcran vue, char lignes[5][32],
 		break;
 	}
 	case ECRAN_REGLAGES_PI: {
-		snprintf(lignes[0], sizeof lignes[0], "Reglages PI");
-		formater_milli(lignes[1], sizeof lignes[1], "Kp: ", lroundf(profil.kp * 1000.0f), "");
-		// A/R : le Ti du profil en avant, divisé par le gain intégral en arrière.
-		unsigned long ti_av_ms = lroundf(profil.ti * 1000.0f);
-		uint64_t ti_ar_ms = llroundf((profil.ti / profil.gain_ki_reverse) * 1000.0f);
-		int longueur = snprintf(lignes[2], sizeof lignes[2], "Ti A/R: %lu.%03lu/%lu.%03lu s",
-		                        ti_av_ms / 1000U, ti_av_ms % 1000U,
-		                        (unsigned long)(ti_ar_ms / 1000U), (unsigned long)(ti_ar_ms % 1000U));
-		// Réduire la précision pour les profils dont le Ti arrière est très grand.
-		if (longueur > 21) {
-			unsigned long ti_av_dixieme = (ti_av_ms + 50U) / 100U;
-			snprintf(lignes[2], sizeof lignes[2], "Ti A/R:%lu.%lu/%lus",
-			         ti_av_dixieme / 10U, ti_av_dixieme % 10U,
-			         (unsigned long)((ti_ar_ms + 500U) / 1000U));
+		snprintf(lignes[0], sizeof lignes[0], "Gains    AV     AR");
+		unsigned long kp_av = lroundf(profil.kp_avant * 1000.0f);
+		unsigned long kp_ar = lroundf(profil.kp_arriere * 1000.0f);
+		unsigned long ti_av = lroundf(profil.ti_avant * 1000.0f);
+		snprintf(lignes[1], sizeof lignes[1], "Kp   %2lu.%03lu %2lu.%03lu",
+		         kp_av / 1000, kp_av % 1000, kp_ar / 1000, kp_ar % 1000);
+		if (profil.ti_arriere > 10.0f) {
+			// Seules les anciennes trames avec multiplicateur peuvent dépasser 10 s.
+			snprintf(lignes[2], sizeof lignes[2], "Ti s %2lu.%03lu    >10",
+			         ti_av / 1000, ti_av % 1000);
+		} else {
+			unsigned long ti_ar = lroundf(profil.ti_arriere * 1000.0f);
+			snprintf(lignes[2], sizeof lignes[2], "Ti s %2lu.%03lu %2lu.%03lu",
+			         ti_av / 1000, ti_av % 1000, ti_ar / 1000, ti_ar % 1000);
 		}
 		formater_milli(lignes[3], sizeof lignes[3], "Ant. max: ", lroundf(profil.anticipation_max * 1000.0f), "");
 		formater_milli(lignes[4], sizeof lignes[4], "Ant. facteur: ",
@@ -994,6 +1005,9 @@ int main(void)
   uint8_t lignes_invalides = 0;
   uint8_t vue_a_rafraichir = 1;
   VueEcran vue_ecran = ECRAN_PRINCIPAL;
+  uint32_t debut_frequence_uart = debut;
+  uint32_t trames_uart = 0;
+  uint32_t frequence_uart = UINT32_MAX;
   GPIO_PinState haut_precedent = HAL_GPIO_ReadPin(BP1_GPIO_Port, BP1_Pin);
   GPIO_PinState bas_precedent = HAL_GPIO_ReadPin(BP2_GPIO_Port, BP2_Pin);
   uint8_t imu_pret = 0;
@@ -1043,6 +1057,14 @@ int main(void)
 			uint32_t age_front = __HAL_TIM_GET_COUNTER(&htim2) - dernier_front_fourche_us;
 			int8_t sens_esc = sens_repli_esc;
 			uint8_t transition_esc = transition_sens_esc;
+			// Lire les trois valeurs ensemble sans formater de diagnostic en mode normal.
+			EtatEsc etat = ESC_NEUTRE;
+			float sortie = 0.0f, integrale = 0.0f;
+			if (profil.telemetrie_debug) {
+				etat = etat_esc;
+				sortie = commande;
+				integrale = integrale_pi;
+			}
 			// Les deux fronts doivent appartenir au nouvel engagement ESC.
 			uint8_t nouvelle_paire = !reprise_fourche_esc ||
 			                         fronts - premier_front_reprise_esc >= 2U;
@@ -1074,7 +1096,7 @@ int main(void)
 			};
 			// L’IRQ possède ce tampon jusqu’à la fin du TX. Une nouvelle trame
 			// ne peut l’écraser qu’après la fin ou l’abandon du transfert précédent.
-			static char trame[128];
+			static char trame[160];
 			if (huart2.gState != HAL_UART_STATE_READY)
 				HAL_UART_AbortTransmit(&huart2); // La trame précédente avait un créneau entier.
 			int longueur = snprintf(trame, sizeof trame,
@@ -1086,7 +1108,20 @@ int main(void)
 			                        (unsigned int)imu_valide, (unsigned long)telemetrie.distance_mm,
 			                        (unsigned int)telemetrie.distance_valide,
 			                        (unsigned int)telemetrie.signe_confirme);
-			HAL_UART_Transmit_IT(&huart2, (uint8_t *)trame, longueur);
+			if (longueur >= 2 && longueur < (int)sizeof trame) {
+				if (profil.telemetrie_debug) {
+					// Remplacer le CRLF par le suffixe de diagnostic et son CRLF.
+					longueur -= 2;
+					int suffixe = snprintf(trame + longueur, sizeof trame - longueur,
+					                       ",%u,%ld,%ld\r\n", (unsigned int)etat,
+					                       lroundf(sortie * 1000.0f), lroundf(integrale * 1000.0f));
+					longueur = suffixe > 0 ? longueur + suffixe : 0;
+				}
+				if (longueur > 0 && longueur < (int)sizeof trame &&
+				    HAL_UART_Transmit_IT(&huart2, (uint8_t *)trame, longueur) == HAL_OK &&
+				    AFFICHAGE && vue_ecran == ECRAN_CAPTEURS)
+					++trames_uart;
+			}
 		}
 
 		if (!imu_pret && maintenant - derniere_config_imu >= IMU_CONFIG_PERIODE_MS) {
@@ -1108,10 +1143,22 @@ int main(void)
 				             % ECRAN_NOMBRE_VUES;
 				vue_a_rafraichir = 1;
 				page_ecran = 0; // Repartir de la première bande de la nouvelle vue.
+				if (vue_ecran == ECRAN_CAPTEURS) {
+					debut_frequence_uart = maintenant;
+					trames_uart = 0;
+					frequence_uart = UINT32_MAX;
+				}
 			}
 
 			// Une bande après chaque trame pour laisser le prochain créneau à la télémétrie.
 			if (envoyer_telemetrie) {
+				// Calculer la cadence UART une fois par seconde sur la page Capteurs.
+				uint32_t duree = maintenant - debut_frequence_uart;
+				if (vue_ecran == ECRAN_CAPTEURS && duree >= 1000U) {
+					frequence_uart = (1000U * trames_uart + duree / 2U) / duree;
+					debut_frequence_uart = maintenant;
+					trames_uart = 0;
+				}
 				if (ecran_a_initialiser && maintenant - dernier_affichage >= ECRAN_PERIODE_MS &&
 				    lignes_i2c_libres() &&
 				    !__HAL_I2C_GET_FLAG(&hi2c1, I2C_FLAG_BUSY)) {
@@ -1122,7 +1169,7 @@ int main(void)
 				if (!ecran_a_initialiser && !page_ecran && (vue_a_rafraichir ||
 				    maintenant - dernier_affichage >= ECRAN_PERIODE_MS)) {
 					lignes_invalides = preparer_vue_ecran(vue_ecran, lignes_ecran,
-					                                      &telemetrie, &imu, imu_valide);
+					                                      &telemetrie, &imu, imu_valide, frequence_uart);
 					dernier_affichage = maintenant;
 					vue_a_rafraichir = 0;
 					ecran_erreur = 0;
@@ -1341,12 +1388,32 @@ static uint8_t lire_options_profil(char *nom, Profil *candidat)
 	// Avec un bridge récent, la paire en dixièmes remplace les offsets historiques.
 	if (*champ != '\0' &&
 	    (!lire_champ_profil(&champ, &candidat->offset_avant_ddeg) ||
-	     !lire_champ_profil(&champ, &candidat->offset_arriere_ddeg) || *champ != '\0' ||
+	     !lire_champ_profil(&champ, &candidat->offset_arriere_ddeg) ||
 	     candidat->offset_avant_ddeg < -250 || candidat->offset_avant_ddeg > 250 ||
 	     candidat->offset_arriere_ddeg < -250 || candidat->offset_arriere_ddeg > 250))
 		return 0;
 
-	candidat->gain_ki_reverse = gain / (float)PROFIL_MICRO;
+	if (*champ != '\0') {
+		int32_t debug;
+		if (!lire_champ_profil(&champ, &debug) || debug < 0 || debug > 1)
+			return 0;
+		candidat->telemetrie_debug = debug;
+	}
+
+	// Les nouvelles trames donnent les gains arrière. Les anciennes donnent un multiplicateur.
+	if (*champ != '\0') {
+		int32_t kp_arriere, ti_arriere;
+		if (!lire_champ_profil(&champ, &kp_arriere) || !lire_champ_profil(&champ, &ti_arriere) ||
+		    *champ != '\0' || kp_arriere < 0 || kp_arriere > PROFIL_MICRO ||
+		    ti_arriere < 50000 || ti_arriere > 10000000 ||
+		    candidat->kp_avant < 0.0f || candidat->kp_avant > 1.0f ||
+		    candidat->ti_avant < 0.05f || candidat->ti_avant > 10.0f)
+			return 0;
+		candidat->kp_arriere = kp_arriere / (float)PROFIL_MICRO;
+		candidat->ti_arriere = ti_arriere / (float)PROFIL_MICRO;
+	} else {
+		candidat->ti_arriere = candidat->ti_avant / (gain / (float)PROFIL_MICRO);
+	}
 	candidat->anticipation_max = anticipation_max / (float)PROFIL_MICRO;
 	candidat->anticipation_facteur = anticipation_facteur / (float)PROFIL_MICRO;
 	candidat->integrale_max_avant = integrale_av / (float)PROFIL_MICRO;
@@ -1374,8 +1441,10 @@ static void traiter_profil(TrameCommande *trame)
 	    lire_champ_profil(&champ, &watchdog) &&
 	    ti > 0 && watchdog >= 0 && offset >= -25 && offset <= 25) {
 		Profil candidat = {
-			.kp = kp / 1000000.0f,
-			.ti = ti / 1000000.0f,
+			.kp_avant = kp / (float)PROFIL_MICRO,
+			.kp_arriere = kp / (float)PROFIL_MICRO,
+			.ti_avant = ti / (float)PROFIL_MICRO,
+			.ti_arriere = ti / (2.0f * PROFIL_MICRO),
 			.centre = centre,
 			.offset_avant_ddeg = offset * 10,
 			.offset_arriere_ddeg = offset * 10,
@@ -1654,12 +1723,10 @@ static void piloter_esc(float consigne, float mesure, uint8_t arret_confirme,
 		float erreur = cible - mesure;
 		// Compenser une partie du seuil de traction, uniquement dans le sens engagé.
 		float anticipation = fminf(profil.anticipation_max, profil.anticipation_facteur * cible);
-		float commande_sans_integrale = profil.kp * erreur + anticipation;
-		float increment = profil.kp * ESC_CONTROLE_S / (2.0f * profil.ti)
-		                  * (erreur + erreur_precedente);
-		// Corriger plus vite l’écart de suivi en marche arrière.
-		if (etat == ESC_ARRIERE)
-			increment *= profil.gain_ki_reverse;
+		float kp = etat == ESC_ARRIERE ? profil.kp_arriere : profil.kp_avant;
+		float ti = etat == ESC_ARRIERE ? profil.ti_arriere : profil.ti_avant;
+		float commande_sans_integrale = kp * erreur + anticipation;
+		float increment = kp * ESC_CONTROLE_S / (2.0f * ti) * (erreur + erreur_precedente);
 		float integrale = integrale_pi;
 		float demande = commande_sans_integrale + integrale;
 		// Bloquer l’accumulation vers une saturation et autoriser la désaturation.

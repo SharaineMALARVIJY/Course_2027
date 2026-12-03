@@ -8,9 +8,10 @@ bridge_stm32:
     direction_droite_deg: -21
     watchdog_ms: 500
     fourche_filtre_us: 20
-    kp: 0.050
-    ti: 0.4
-    Gain_Ki_Reverse: 2.0
+    kp_avant: 0.050
+    kp_arriere: 0.050
+    ti_avant: 0.400
+    ti_arriere: 0.200
     anticipation_max: 0.04
     anticipation_facteur: 0.16
     integrale_max_avant: 1.0
