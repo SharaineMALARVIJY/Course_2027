@@ -5,13 +5,13 @@
 - ESC : Hobbywing THW-1060-RTR
 - Lidar : SLAMTEC RPLIDAR C1
 - batteries : 2 * NiMH 7.2 V 
-- Ultra-Son : SFR10
+- Sonar : SFR10
 - Dynamixel : HerkuleX
 - capteur IR : None
 - accéléoromètre/gyromètre : Bosh BNO055
 - Fourche optique : TT Electronics OPB815L, OPB815WZ Series
 - STM32 : NUCLEO-G431KB, équipée d’un STM32G431KBT6U
-- camera : Raspberry Pi
+- camera : module camera Raspberry Pi
 
 ## Anciennes voitures
 

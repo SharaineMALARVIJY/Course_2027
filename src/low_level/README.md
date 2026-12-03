@@ -114,6 +114,33 @@ neutre puis le retour au [profil embarqué](config/default_stm32.yaml)
 une fois l’immobilité confirmée. Si les commandes cessent brutalement,
 le watchdog du STM32 prend le relais.
 
+### Paramètres de profil
+
+Les valeurs ci-dessous correspondent au
+[profil Sorbonne1](config/sorbonne1.yaml). Les plages sont celles
+acceptées par le bridge.
+
+| Paramètre | Sorbonne1 | Effet et valeurs acceptées |
+| --- | --- | --- |
+| `nom_affiche` | `-Sorbonne1 2027-` | Nom sur l’écran. 1 à 16 caractères ASCII imprimables, virgule exclue. |
+| `direction_centre_deg` | 0° | Angle de référence et de retour lorsque la commande expire. Entier strictement entre les butées. |
+| `direction_offset_avant_deg`, `direction_offset_arriere_deg` | −2,5° / −8,1° | Corrections de braquage selon le signe de la consigne. De −25° à +25°, par pas de 0,1°. Une consigne de vitesse nulle utilise l’offset avant tant que la commande reste active. |
+| `direction_gauche_deg`, `direction_droite_deg` | +28° / −21° | Butées appliquées à l’angle corrigé. Entiers avec `−30 ≤ droite < centre < gauche ≤ 30`. |
+| `vitesse_max_avant_m_s`, `vitesse_max_arriere_m_s` | 4,0 / 2,0 m/s | Magnitudes maximales des consignes. Plages d’encodage de 0,001 à 95,999 m/s en avant et de 0,001 à 4,000 m/s en arrière. |
+| `watchdog_ms` | 500 ms | Délai sans consigne valide avant annulation de la traction et recentrage. Entier de 100 à 10 000 ms. |
+| `fourche_filtre_us` | 20 µs | Durée minimale à l’état bas d’une impulsion de la fourche. Entier de 1 à 100 µs. À augmenter progressivement si la vitesse fluctue à l’arrêt. Voir le [réglage du filtre](../../stm32/README.md#régler-le-filtre-de-la-fourche-optique). |
+| `kp_avant`, `kp_arriere` | 0,050 / 0,050 | Gains proportionnels du PI, de 0 à 1. |
+| `ti_avant`, `ti_arriere` | 0,480 / 0,200 s | Temps d’intégration du PI, de 0,05 à 10 s. À Kp fixe, un Ti plus court accélère la correction intégrale. |
+| `integrale_max_avant`, `integrale_max_arriere` | 1,00 / 0,30 | Bornes en valeur absolue de la contribution intégrale, de 0 à 1. |
+| `anticipation_facteur` | 0,128 par m/s | Commande ajoutée par m/s de vitesse cible, commune aux deux sens. De 0 à 99,999999. |
+| `anticipation_max` | 0,048 | Plafond de cette anticipation, de 0 à 1 en commande normalisée. |
+| `frein` | −1,0 | Commande appliquée quand l’ESC est en état de freinage. De −1 à 0, soit 1 000 à 1 480 µs avec les constantes PWM actuelles. |
+| `sonar_actif` | `false` | Active la lecture du SRF10. Booléen. |
+| `telemetrie_debug` | `false` | Ajoute les données de propulsion publiées sur `/stm32_debug`. Booléen. |
+
+`profil` sélectionne le fichier au démarrage et `publication_hz` règle la
+cadence ROS du bridge. Ces deux paramètres pilotent le nœud ROS.
+
 ## Calibrer la direction
 
 Démarrer le bridge, arrêter les autres sources de `/cmd_ackermann` et

@@ -49,7 +49,8 @@ Ce backlog rétrospectif couvre le travail de la branche `stm32-and-low-level` e
 
 **Critères d’acceptation**
 
-- La fourche optique fournit la valeur absolue de la vitesse et filtre les impulsions trop brèves selon le profil.
+- La fourche optique fournit la valeur absolue de la vitesse. Le STM32 rejette les impulsions dont le niveau bas dure moins de `fourche_filtre_us` (20 µs sur Sorbonne1), afin d’écarter les faux fronts à l’arrêt lorsque le faisceau est à cheval sur le bord d’un trou du disque.
+- Si la vitesse fluctue alors que le véhicule est immobile, augmenter progressivement ce seuil et vérifier que les fronts réels restent détectés en roulage. Voir le [réglage du filtre de la fourche](../stm32/README.md#régler-le-filtre-de-la-fourche-optique).
 - Le STM32 combine l’IMU et les fronts de la fourche pour confirmer le sens. Si le signe repose sur l’ESC, il est publié avec `speed_sign_confirmed=false`.
 - À l’arrêt confirmé, la vitesse publiée vaut zéro et `speed_sign_confirmed=true`.
 
@@ -121,6 +122,8 @@ Ce backlog rétrospectif couvre le travail de la branche `stm32-and-low-level` e
 - Au démarrage, le STM32 utilise son profil embarqué. Le bridge charge le YAML sélectionné, `Sorbonne1` par défaut, puis le transmet après réception de la télémétrie.
 - Le STM32 applique le profil en RAM lorsque la vitesse mesurée est nulle et l’ESC au neutre. Le bridge publie le profil acquitté sur `/bridge_stm32/profil_applique`. Les réglages sont modifiables via les paramètres ROS.
 - Lors d’un arrêt normal, le bridge envoie le neutre, attend une mesure fraîche confirmant l’immobilité et demande l’application de `default_stm32`.
+
+Voir la [référence des paramètres de profil](../src/low_level/README.md#paramètres-de-profil).
 
 ### PBI-13 · Observer la boucle de propulsion pendant les calibrations
 

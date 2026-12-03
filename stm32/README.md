@@ -60,7 +60,9 @@ Le STM32 démarre avec un profil embarqué. Il applique un profil envoyé
 par le bridge si le véhicule est immobile et le variateur au neutre.
 La carte acquitte le nouveau réglage, conservé en RAM. Si les commandes
 valides s’interrompent, le watchdog annule la traction et recentre la
-direction.
+direction. Le [tableau des paramètres de profil](../src/low_level/README.md#paramètres-de-profil)
+donne le rôle, les unités, les valeurs Sorbonne1 et les plages acceptées
+pour chaque réglage.
 
 ### Propulsion et direction
 
@@ -122,6 +124,35 @@ jusqu’à couvrir 10 ms ou 16 mesures, selon la première limite atteinte.
 - **Magnitude** — `vitesse_mm_s = 4 937 500 / période_moyenne_us`, avant troncature en mm/s. Par exemple, une période moyenne de 2 500 µs correspond à 1 975 mm/s, soit 1,975 m/s.
 - **Basse vitesse** — Quand la moyenne ne fournit plus de vitesse mais qu’une paire de fronts reste exploitable, le diviseur devient le maximum entre son intervalle et le temps écoulé depuis le dernier front. La télémétrie retient une vitesse nulle après 220 ms sans front valide.
 - **Signe et publication** — Le firmware utilise le sens estimé à partir de l’IMU et de la fourche, avec repli sur le dernier sens de traction de l’ESC. Le champ `signe_vitesse_confirme` qualifie le résultat. Le bridge calcule `speed_m_s = vitesse_mm_s / 1000`.
+
+### Régler le filtre de la fourche optique
+
+Si **la vitesse mesurée fluctue alors que la voiture est immobile**,
+augmenter progressivement `fourche_filtre_us`. Ce paramètre fixe la
+durée minimale pendant laquelle le signal doit rester à l’état bas.
+Lorsque le faisceau de la fourche est à cheval sur le bord d’un trou
+du disque, le signal peut basculer brièvement alors que la voiture
+est immobile. Le STM32 rejette ces impulsions trop courtes pour
+qu’elles ne soient comptées ni dans la mesure de vitesse ni dans la
+détection d’arrêt. Les impulsions observées à l’arrêt duraient
+3 à 7 µs. Le profil Sorbonne1 utilise un seuil de 20 µs.
+
+À l’arrêt, variateur au neutre et avec le bridge actif, essayer par
+exemple un seuil de 25 µs et observer la vitesse dans un autre terminal :
+
+```sh
+ros2 param set /bridge_stm32 fourche_filtre_us 25
+ros2 topic echo /stm32 --field speed_m_s
+```
+
+Le STM32 doit acquitter le réglage. S’il refuse parce qu’il détecte
+encore du mouvement, réessayer pendant un retour à zéro. Vérifier
+que la mesure reste à **0 m/s à l’arrêt**, puis que la vitesse reste
+cohérente en roulage, y compris à la vitesse maximale utilisée. Un
+seuil trop élevé peut écarter de vrais fronts. La plage acceptée est
+de 1 à 100 µs. Reporter la valeur retenue dans le
+[YAML du profil actif](../src/low_level/README.md#choisir-et-régler-un-profil)
+pour la conserver au prochain démarrage.
 
 ### IMU BNO055 et sonar SRF10
 
