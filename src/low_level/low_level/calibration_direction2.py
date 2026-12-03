@@ -172,7 +172,11 @@ class CalibrationDirection2(CalibrationDirection):
         reserve = self.reserve_arret(abs(self.vitesse), self.sens)
         minimum = reserve + (0.10 if self.phase == 'transit' else DISTANCE_DEPART_M + DISTANCE_MESURE_M)
         if self.disponible() < minimum:
-            response.message = f'Distance utile insuffisante en {self.sens}. Repositionner avec x.'
+            self.reprendre_origine = True
+            response.message = (
+                f'Distance utile insuffisante en {self.sens}. '
+                'Replacer la voiture avec la distance libre devant, puis appuyer sur Entrée.'
+            )
             return response
         response = super().armer(request, response)
         if response.success:
