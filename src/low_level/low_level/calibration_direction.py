@@ -22,6 +22,42 @@ from course_2027_mouvement import EssaiPropulsion, main
 DISTANCE_DEPART_M = 0.12
 DISTANCE_MESURE_M = 0.35
 DUREE_BIAIS_S = 2.0
+DISTANCE_DIRECTION_M = 3.5
+PAS_DIRECTION_DEG = 0.2
+RAFFINEMENTS_DIRECTION = 5
+
+
+def meilleur_offset(mesures, reference):
+    mesures_utiles = {offset: scores for offset, scores in mesures.items() if scores}
+    if not mesures_utiles:
+        return None
+    return min(mesures_utiles, key=lambda offset: (
+        median(map(abs, mesures_utiles[offset])), abs(offset - reference)
+    ))
+
+
+def prochain_offset(mesures, reference, pas_deg):
+    """Affiner sur la grille en dixièmes, sans répéter un offset déjà mesuré."""
+    origine = round(reference * 10)
+    pas = round(pas_deg * 10)
+    signes = {
+        round(offset * 10): median(scores) if min(scores) * max(scores) >= 0 else 0.0
+        for offset, scores in mesures.items() if scores
+    }
+    meilleur = round(meilleur_offset(mesures, reference) * 10)
+    limites = sorted(signes)
+    intervalles = sorted(
+        ((a, b) for a, b in zip(limites, limites[1:]) if signes[a] * signes[b] < 0),
+        key=lambda bornes: (abs(sum(bornes) / 2 - meilleur), bornes[1] - bornes[0]),
+    )
+    for a, b in intervalles:
+        premier = origine + ((a - origine) // pas + 1) * pas
+        grille = range(premier, b, pas)
+        if grille:
+            return min(grille, key=lambda offset: abs(2 * offset - (a + b))) / 10
+    voisins = [offset for offset in (meilleur - pas, meilleur + pas)
+               if -250 <= offset <= 250 and offset not in signes]
+    return min(voisins, key=lambda offset: abs(offset - origine)) / 10 if voisins else None
 
 
 def entree_yaml(mapping, nom):
@@ -98,7 +134,9 @@ class CalibrationDirection(EssaiPropulsion):
             'repetitions': 2,
             'verifications': 2,
             'tolerance_deg_par_m': 3.0,
-            'distance_max_m': 2.0,
+            'distance_max_m': DISTANCE_DIRECTION_M,
+            'pas_fin_deg': PAS_DIRECTION_DEG,
+            'raffinements': RAFFINEMENTS_DIRECTION,
             'duree_max_s': 12.0,
         }
         defaults.update(valeurs_initiales or {})
@@ -111,6 +149,9 @@ class CalibrationDirection(EssaiPropulsion):
         if (len(set(p['variations_deg'])) < 2 or len(set(p['variations_deg'])) != len(p['variations_deg'])
                 or p['repetitions'] < 1 or p['verifications'] < 1 or p['tolerance_deg_par_m'] <= 0):
             raise ValueError('Donner au moins deux variations distinctes et des répétitions et tolérance positives')
+        pas = p['pas_fin_deg']
+        if not (0.1 <= pas <= 1.0 and math.isclose(pas * 10, round(pas * 10)) and p['raffinements'] >= 0):
+            raise ValueError('pas_fin_deg doit valoir 0,1 à 1,0° par dixièmes et raffinements doit être positif ou nul')
         self.sens_a_faire = deque(('avant', 'arriere') if p['sens'] == 'deux' else (p['sens'],))
         for sens in self.sens_a_faire:
             minimum = DISTANCE_DEPART_M + DISTANCE_MESURE_M + self.reserve_arret(p['vitesse'], sens)
@@ -145,6 +186,7 @@ class CalibrationDirection(EssaiPropulsion):
         self.modifier_profil = self.create_client(
             SetParametersAtomically, '/bridge_stm32/set_parameters_atomically'
         )
+        self.annoncer_distance()
 
     def reserve_arret(self, vitesse, sens):
         p = self.reglages
@@ -162,6 +204,7 @@ class CalibrationDirection(EssaiPropulsion):
         self.vitesse = (-1 if self.arriere else 1) * self.reglages['vitesse']
         self.champ, self.reference = champ, reference
         self.phase = 'comparaison'
+        self.essais_fins_restants = self.reglages['raffinements']
         self.mesures_offsets = {offset: [] for offset in candidats}
         self.passages = deque(candidats * self.reglages['repetitions'])
         self.get_logger().info(f'Calibration {sens}. Référence {reference:+.1f}°, candidats {candidats}.')
@@ -348,15 +391,22 @@ class CalibrationDirection(EssaiPropulsion):
             self.get_logger().warn('Vérification hors tolérance. YAML inchangé.')
             return
         self.passages.popleft()
-        if self.phase == 'comparaison':
+        if self.phase in ('comparaison', 'raffinement'):
             self.mesures_offsets[self.offset].append(score)
             if not self.passages:
-                gagnant = min(self.mesures_offsets, key=lambda offset: (
-                    median(map(abs, self.mesures_offsets[offset])), abs(offset - self.reference)
-                ))
-                self.get_logger().info(f'Mesures en °/m : {self.mesures_offsets}. Offset retenu : {gagnant:+.1f}°.')
-                self.phase = 'verification'
-                self.passages.extend([gagnant] * self.reglages['verifications'])
+                candidat = (prochain_offset(self.mesures_offsets, self.reference, self.reglages['pas_fin_deg'])
+                            if self.essais_fins_restants else None)
+                if candidat is not None:
+                    self.essais_fins_restants -= 1
+                    self.phase = 'raffinement'
+                    self.mesures_offsets[candidat] = []
+                    self.passages.extend([candidat] * self.reglages['repetitions'])
+                else:
+                    gagnant = meilleur_offset(self.mesures_offsets, self.reference)
+                    self.get_logger().info(f'Mesures en °/m : {self.mesures_offsets}. Offset retenu : {gagnant:+.1f}°.')
+                    self.phase = 'verification'
+                    self.passages.extend([gagnant] * self.reglages['verifications'])
+                    self.annoncer_distance()
         elif not self.passages:
             self.offsets_verifies[self.champ] = self.offset
             if not self.sens_a_faire:

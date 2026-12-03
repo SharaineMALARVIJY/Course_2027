@@ -368,7 +368,7 @@ ros2 launch low_level car_bringup.launch.py
 Dans un autre terminal avec le même environnement ROS :
 
 ```sh
-ros2 run low_level calibration_direction.py --ros-args -p profil:=Sorbonne1 -p sens:=avant -p distance_max_m:=2.0 -p vitesse:=0.4
+ros2 run low_level calibration_direction.py --ros-args -p profil:=Sorbonne1 -p sens:=avant -p distance_max_m:=3.5 -p pas_fin_deg:=0.2
 ```
 
 Replacer la voiture au point de départ avant **chaque** armement. Le nœud
@@ -387,12 +387,15 @@ ros2 service call /calibration_direction/arreter std_srvs/srv/Trigger '{}'
 - `variations_deg` vaut `[-1, 0, 1]` par défaut, par rapport à l'offset
   actif au début de la calibration du sens. Avec une référence de
   −3°, les candidats sont −4°, −3° et −2°.
+- Le nœud affine ensuite sur une grille de `pas_fin_deg` **0,2°** autour
+  de la référence, avec au plus cinq candidats supplémentaires
+  (`raffinements`). Le pas désigne la résolution de recherche.
 - `repetitions` et `verifications` valent deux par défaut. Le nœud
   retient le candidat ayant la médiane des rotations absolues par
   mètre la plus faible. Chaque passage de vérification doit respecter
   `tolerance_deg_par_m` (3°/m par défaut).
 - `distance_max_m` est le budget total **par passage**, arrêt compris.
-  Il vaut 2,0 m par défaut et peut passer à 3,0 m si la zone le permet.
+  Il vaut **3,5 m** par défaut et s’affiche au lancement.
   Le nœud réserve la distance d'arrêt, écarte les 12 premiers cm de
   mouvement et exige au moins 35 cm de mesures pour calculer le score.
   `vitesse` est une magnitude de 0,4 à 0,6 m/s.
@@ -423,7 +426,7 @@ terminal interactif avec le même environnement ROS :
 
 ```sh
 ros2 run low_level calibration_direction2.py --ros-args \
-  -p profil:=Sorbonne1 -p distance_max_m:=2.0 -p vitesse:=0.4
+  -p profil:=Sorbonne1 -p distance_max_m:=3.5 -p pas_fin_deg:=0.2
 ```
 
 - **Entrée** lance la campagne, demande le repositionnement pendant la
@@ -436,7 +439,7 @@ ros2 run low_level calibration_direction2.py --ros-args \
   enregistrer des valeurs provisoires avant la fin des vérifications.
   **Ctrl+C** quitte sans écrire le YAML.
 
-Le budget `distance_max_m` (2 m par défaut) délimite la zone le long du
+Le budget `distance_max_m` (3,5 m par défaut) délimite la zone le long du
 cap initial, arrêt compris. Le nœud estime la position à partir de la
 fourche et du gyro, alterne les sens et attend l'arrêt avant de changer
 d'offset ou de sens. Les actions ROS `~/armer`, `~/arreter` et
@@ -446,8 +449,8 @@ Les candidats initiaux sont relatifs à l'offset de chaque sens
 (`variations_deg`, par défaut `[-1, 0, 1]`). Ensuite le nœud teste un
 point intermédiaire lorsque deux angles donnent des rotations de
 signes opposés de façon répétable. Sinon il teste un voisin du meilleur
-angle. La grille de raffinement `pas_fin_deg` vaut 0,5° par défaut et
-`raffinements` fixe le maximum de nouveaux angles par sens. Chaque
+angle. La grille de raffinement `pas_fin_deg` vaut 0,2° par défaut et
+`raffinements` vaut cinq nouveaux angles au maximum par sens. Chaque
 angle est réessayé avant de classer les résultats par médiane de la
 rotation absolue. Un pas de 0,1° est possible. Le servo peut appliquer
 le même cran à deux consignes très proches.
@@ -468,6 +471,7 @@ sur perte de la télémétrie ou de l'IMU restent actifs.
 Sur une piste rectiligne dégagée, démarrer le bridge puis lancer
 l’étape voulue dans un terminal interactif. Au départ, orienter la
 voiture le long de la piste, avec la distance indiquée libre devant elle.
+Chaque outil affiche sa valeur de `distance_max_m` au lancement.
 
 ```sh
 # Étape 1, facultative si le PI du profil actif sert de référence.

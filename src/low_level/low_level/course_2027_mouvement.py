@@ -147,6 +147,11 @@ class EssaiPropulsion(Node):
             and isinstance(profil.get('parametres'), dict) else None
         )
 
+    def annoncer_distance(self):
+        distance = self.reglages['distance_max_m']
+        self.get_logger().info(f'Distance de piste nécessaire : {distance:g} m libres par branche, '
+                               'arrêt compris (paramètre distance_max_m).')
+
     def telemetrie(self, msg):
         now = time.monotonic()
         if (self.etat in ('palier', 'arret') and self.frais(self.reception, now)

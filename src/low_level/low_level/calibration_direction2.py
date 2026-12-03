@@ -10,7 +10,9 @@ import time
 
 from std_srvs.srv import Trigger
 
-from calibration_direction import CalibrationDirection, DISTANCE_DEPART_M, DISTANCE_MESURE_M
+from calibration_direction import (
+    CalibrationDirection, DISTANCE_DEPART_M, DISTANCE_MESURE_M, meilleur_offset, prochain_offset,
+)
 from course_2027_mouvement import lancer_interactif
 
 
@@ -26,50 +28,20 @@ class SerieDirection:
         self.verifications = []
         self.phase = 'comparaison'
         self.essais_fins_restants = reglages['raffinements']
-        self.pas_fin = round(reglages['pas_fin_deg'] * 10)
+        self.pas_fin = reglages['pas_fin_deg']
         self.repetitions = reglages['repetitions']
 
 
     def meilleur(self):
-        mesures = {offset: scores for offset, scores in self.mesures.items() if scores}
-        if not mesures:
-            return None
-        return min(mesures, key=lambda offset: (
-            median(map(abs, mesures[offset])), abs(offset - self.reference)
-        ))
-
-    def prochain_raffinement(self):
-        # Travailler en dixièmes entiers pour exclure les candidats déjà testés.
-        reference = round(self.reference * 10)
-        pas = self.pas_fin
-        mesures = {
-            round(offset * 10): median(scores) if min(scores) * max(scores) >= 0 else 0.0
-            for offset, scores in self.mesures.items() if scores
-        }
-        meilleur = round(self.meilleur() * 10)
-        limites = sorted(mesures)
-        intervalles = sorted(
-            ((a, b) for a, b in zip(limites, limites[1:]) if mesures[a] * mesures[b] < 0),
-            key=lambda bornes: (abs(sum(bornes) / 2 - meilleur), bornes[1] - bornes[0]),
-        )
-        for a, b in intervalles:
-            indice = (a - reference) // pas + 1
-            grille = range(reference + indice * pas, b, pas)
-            if grille:
-                return min(grille, key=lambda x: abs(2 * x - (a + b))) / 10
-
-        voisins = [x for x in (meilleur - pas, meilleur + pas) if -250 <= x <= 250 and x not in mesures]
-        if voisins:
-            # En l’absence d’un intervalle utilisable, éprouver un voisin du meilleur angle.
-            return min(voisins, key=lambda x: abs(x - reference)) / 10
-        return None
+        return meilleur_offset(self.mesures, self.reference)
 
     def ajouter(self, score, repetitions_verification):
         offset = self.passages.popleft()
         if self.phase != 'verification':
             self.mesures[offset].append(score)
             if not self.passages:
-                candidat = self.prochain_raffinement() if self.essais_fins_restants else None
+                candidat = (prochain_offset(self.mesures, self.reference, self.pas_fin)
+                            if self.essais_fins_restants else None)
                 if candidat is not None:
                     self.essais_fins_restants -= 1
                     self.phase = 'raffinement'
@@ -104,15 +76,9 @@ class CalibrationDirection2(CalibrationDirection):
             'sens': 'deux',
             'detection_obstacles': False,
             'cap_max_deg': 25.0,
-            'pas_fin_deg': 0.5,
-            'raffinements': 3,
         })
         if self.reglages['sens'] != 'deux' or not 0 < self.reglages['cap_max_deg'] <= 45:
             raise ValueError('Utiliser sens=deux et cap_max_deg dans ]0, 45]')
-        pas = self.reglages['pas_fin_deg']
-        if (not 0.1 <= pas <= 1.0 or not math.isclose(pas * 10, round(pas * 10))
-                or self.reglages['raffinements'] < 0):
-            raise ValueError('pas_fin_deg doit valoir 0,1 à 1,0° par dixièmes et raffinements doit être positif ou nul')
         self.numero_passage = 0
         self.clavier = clavier
         self.series = {}
@@ -328,7 +294,11 @@ class CalibrationDirection2(CalibrationDirection):
         self.numero_passage += 1
         score = math.degrees(self.rotation_rad) / self.distance_mesuree
         p = self.reglages
-        candidat = self.series[self.sens].ajouter(score, p['verifications'])
+        serie = self.series[self.sens]
+        phase = serie.phase
+        candidat = serie.ajouter(score, p['verifications'])
+        if phase != 'verification' and serie.phase == 'verification':
+            self.annoncer_distance()
         avant, arriere = (self.series[sens].decrire(p['tolerance_deg_par_m'])
                           for sens in ('avant', 'arriere'))
         suite = f' | Prochain candidat {self.sens} : {candidat:+.1f}°' if candidat is not None else ''

@@ -244,6 +244,7 @@ class CalibrationPropulsion(EssaiPropulsion):
         self.debug_initial = False
         self.appliquer = self.create_client(SetParametersAtomically, '/bridge_stm32/set_parameters_atomically')
         self.create_subscription(Stm32Debug, '/stm32_debug', self.diagnostic, 10)
+        self.annoncer_distance()
         quitter = 'quitter' if etape == 'validation' else 'enregistrer et quitter'
         self.get_logger().info(f'Entrée pour démarrer, demander le repositionnement ou reprendre | q pour {quitter}. '
                                'Préparer une piste rectiligne dégagée. Aucun contrôle d’obstacle.')
