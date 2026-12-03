@@ -2,8 +2,8 @@ bridge_stm32:
   ros__parameters:
     nom_affiche: "-Sorbonne1 2027-"
     direction_centre_deg: 0
-    direction_offset_avant_deg: -3.5
-    direction_offset_arriere_deg: -7.5
+    direction_offset_avant_deg: -2.5
+    direction_offset_arriere_deg: -8.1
     direction_gauche_deg: 28
     direction_droite_deg: -21
     watchdog_ms: 500
