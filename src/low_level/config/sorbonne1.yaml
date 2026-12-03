@@ -10,7 +10,7 @@ bridge_stm32:
     fourche_filtre_us: 20
     kp_avant: 0.050
     kp_arriere: 0.050
-    ti_avant: 0.400
+    ti_avant: 0.480
     ti_arriere: 0.200
     anticipation_max: 0.04
     anticipation_facteur: 0.16

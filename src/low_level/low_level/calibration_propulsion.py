@@ -26,6 +26,8 @@ VITESSES = {'avant': (0.3, 0.9, 1.5, 2.1), 'arriere': (0.3, 0.6, 0.9, 1.2)}
 PALIER_S = 0.5
 OBSERVATION_BASSE_VITESSE_S = 3.0
 PALIER_BASSE_VITESSE_S = 1.0
+FENETRE_ENGAGEMENT_S = 0.20
+PIC_VITESSE_NON_CONFIRME = 'vitesse non confirmée au démarrage'
 UNITE_GAIN = 6  # Millionèmes sur l'UART.
 
 
@@ -453,6 +455,9 @@ class CalibrationPropulsion(EssaiPropulsion):
             cle = horodatage(msg)
             self.a_apparier[cle] = (self.reception - self.debut, self.distance_parcourue, msg)
             self.apparier(cle)
+        elif (self.etat == 'arret' and self.raison == PIC_VITESSE_NON_CONFIRME
+              and msg.speed_sign_confirmed and self.en_survitesse(msg)):
+            self.raison = 'survitesse'
 
     def diagnostic(self, msg):
         self.reception_debug = time.monotonic()
@@ -482,6 +487,19 @@ class CalibrationPropulsion(EssaiPropulsion):
         self.distance_avant_arret = self.distance_parcourue
         super().lancer_arret(raison, now)
 
+    def en_survitesse(self, mesure):
+        cible = self.passage.vitesse
+        return abs(mesure.speed_m_s) > max(1.35 * cible, cible + 0.20)
+
+    def motif_survitesse(self):
+        if self.mesure.speed_sign_confirmed:
+            return 'survitesse'
+        esc = Stm32Debug.ESC_ARRIERE if self.arriere else Stm32Debug.ESC_AVANT
+        engagement = next((m.temps for m in self.mesures if m.esc == esc), None)
+        if engagement is not None and 0 <= self.reception - self.debut - engagement <= FENETRE_ENGAGEMENT_S:
+            return PIC_VITESSE_NON_CONFIRME
+        return 'survitesse'
+
     def motif_passage(self, now):
         raison = self.motif_arret(now)
         if raison:
@@ -491,8 +509,8 @@ class CalibrationPropulsion(EssaiPropulsion):
         if (not self.mesure.imu_valid or not math.isfinite(self.mesure.yaw_deg)
                 or abs(math.remainder(self.mesure.yaw_deg - self.cap_depart, 360)) >= self.reglages['cap_max_deg']):
             return 'cap hors limite ou IMU indisponible'
-        if abs(self.mesure.speed_m_s) > max(1.35 * self.passage.vitesse, self.passage.vitesse + 0.20):
-            return 'survitesse'
+        if self.en_survitesse(self.mesure):
+            return self.motif_survitesse()
         if now - self.debut >= self.reglages['duree_max_s']:
             return 'durée maximale'
         vitesse = max(self.passage.vitesse, abs(self.mesure.speed_m_s))
@@ -560,8 +578,14 @@ class CalibrationPropulsion(EssaiPropulsion):
                 self.journal('DISTANCE_INSUFFISANTE_PROPULSION', phase=self.phase, sens=self.sens,
                              consigne_m_s=self.vitesse, repetition=passage.repetition, distance_m=self.distance_disponible,
                              minimum_indicatif_m=minimum, phase_manquante='stabilisation ou durée du palier')
-        if self.action:
+        if self.raison == 'survitesse':
+            self.echec(self.raison)
+        elif self.action:
             self.apres_interruption(now)
+        elif self.raison == PIC_VITESSE_NON_CONFIRME and dans_piste:
+            self.journal('PAUSE_PROPULSION', motif=self.raison, numero=self.numero,
+                         consigne_m_s=passage.consigne, vitesse_mesuree_m_s=vitesse_arret)
+            self.mettre_en_pause()
         elif not naturel or not dans_piste:
             self.echec(self.raison if dans_piste else 'arrêt hors du budget de distance')
         else:

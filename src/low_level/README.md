@@ -280,7 +280,7 @@ publier. Le type ROS de `/stm32` reste identique.
 | --- | --- | --- |
 | `nom_affiche` | `-Sorbonne1 2027-` | 1 à 16 caractères ASCII imprimables, virgule exclue |
 | `kp_avant`, `kp_arriere` | 0,050 / 0,050 | Décimaux de 0 à 1 inclus |
-| `ti_avant`, `ti_arriere` | 0,400 / 0,200 s | Décimaux de 0,05 à 10 s inclus |
+| `ti_avant`, `ti_arriere` | 0,480 / 0,200 s | Décimaux de 0,05 à 10 s inclus |
 | `direction_centre_deg` | 0° | Entier, strictement entre les deux butées |
 | `direction_offset_avant_deg`, `direction_offset_arriere_deg` | −3,5° / −7,5° | Deux nombres de −25° à +25° inclus, au dixième de degré |
 | `direction_gauche_deg` | +28° | Entier avec `centre < gauche ≤ +30°` |
@@ -513,6 +513,13 @@ du profil est conservée. Le parcours repose sur la zone dégagée par
 l’opérateur. Une perte de télémétrie, de diagnostic ou un écart de cap
 interrompt l’essai.
 
+Une mesure de survitesse déclenche immédiatement l’arrêt. Si son signe
+est non confirmé dans les 200 premières millisecondes après l’engagement
+de l’ESC, et qu’aucune survitesse confirmée ne suit pendant l’arrêt, le
+nœud attend **Entrée** après immobilité pour refaire le passage. Une
+survitesse confirmée, ou détectée hors de cette fenêtre, termine la
+campagne.
+
 Pour analyser un essai à partir du terminal, transmettre les lignes
 `CAMPAGNE_PROPULSION`, `PASSAGE_PROPULSION`,
 `DISTANCE_INSUFFISANTE_PROPULSION`, `PAUSE_PROPULSION`,
@@ -591,7 +598,7 @@ zéro en quittant la traction, lors d’un changement d’état et à
 l’application d’un profil. Le firmware bloque l’accumulation vers la
 saturation et borne séparément l’intégrale et la commande pour chaque
 sens. L’anticipation est commune aux deux sens. Sorbonne1 utilise un
-`Kp` de 0,050 dans les deux sens et des `Ti` de 0,400 s en avant et
+`Kp` de 0,050 dans les deux sens et des `Ti` de 0,480 s en avant et
 0,200 s en arrière. Pour un ancien YAML, le bridge reprend `kp` dans les
 deux sens, `ti` en avant et `ti / Gain_Ki_Reverse` en arrière. Le
 réglage `frein=-1.0` rétablit l’impulsion
