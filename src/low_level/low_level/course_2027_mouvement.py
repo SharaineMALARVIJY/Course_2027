@@ -239,7 +239,10 @@ class EssaiPropulsion(Node):
         )
         self.publier(-0.01 if self.frein_en_cours else 0.0)
         self.tracer(now)
-        self.get_logger().info(f'Arrêt demandé ({raison})')
+        self.journal_passage(f'Arrêt demandé ({raison})', normal=raison == 'fin de passage')
+
+    def journal_passage(self, message, normal=True):
+        self.get_logger().info(message)
 
     def interrompre(self, raison):
         self.lancer_arret(raison, time.monotonic())

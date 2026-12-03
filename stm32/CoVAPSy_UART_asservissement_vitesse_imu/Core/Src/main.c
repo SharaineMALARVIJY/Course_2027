@@ -227,8 +227,8 @@ typedef struct {
 	int32_t vitesse_max_avant_mm_s, vitesse_max_arriere_mm_s;
 	float frein;
 	int32_t centre;
-	int32_t offset_avant;
-	int32_t offset_arriere;
+	int32_t offset_avant_ddeg;
+	int32_t offset_arriere_ddeg;
 	int32_t gauche;
 	int32_t droite;
 	uint32_t watchdog_ms;
@@ -242,8 +242,8 @@ static Profil profil = {
 	.kp = 0.050f,
 	.ti = 0.4f,
 	.centre = 0,
-	.offset_avant = -3,
-	.offset_arriere = -3,
+	.offset_avant_ddeg = -30,
+	.offset_arriere_ddeg = -30,
 	.gauche = DIR_GAUCHE - DIR_MILIEU,
 	.droite = DIR_DROITE - DIR_MILIEU,
 	.watchdog_ms = 2000U,
@@ -747,8 +747,11 @@ static uint8_t preparer_vue_ecran(VueEcran vue, char lignes[5][32],
 		break;
 	case ECRAN_DIRECTION:
 		snprintf(lignes[0], sizeof lignes[0], "Direction");
-		snprintf(lignes[1], sizeof lignes[1], "Offset AV: %ld deg", (long)profil.offset_avant);
-		snprintf(lignes[2], sizeof lignes[2], "Offset AR: %ld deg", (long)profil.offset_arriere);
+		long avant = profil.offset_avant_ddeg, arriere = profil.offset_arriere_ddeg;
+		snprintf(lignes[1], sizeof lignes[1], "Offset AV: %s%ld.%ld deg",
+		         avant < 0 ? "-" : "", labs(avant) / 10, labs(avant) % 10);
+		snprintf(lignes[2], sizeof lignes[2], "Offset AR: %s%ld.%ld deg",
+		         arriere < 0 ? "-" : "", labs(arriere) / 10, labs(arriere) % 10);
 		snprintf(lignes[3], sizeof lignes[3], "Gauche : %ld deg", (long)profil.gauche);
 		snprintf(lignes[4], sizeof lignes[4], "Droite : %ld deg", (long)profil.droite);
 		break;
@@ -1314,10 +1317,13 @@ static uint8_t lire_options_profil(char *nom, Profil *candidat)
 		return 0;
 
 	// Les champs ajoutés en fin de trame gardent leur défaut avec un ancien bridge.
-	if (*champ != '\0' &&
-	    (!lire_champ_profil(&champ, &candidat->offset_arriere) ||
-	     candidat->offset_arriere < -25 || candidat->offset_arriere > 25))
-		return 0;
+	if (*champ != '\0') {
+		int32_t offset_arriere_deg;
+		if (!lire_champ_profil(&champ, &offset_arriere_deg) ||
+		    offset_arriere_deg < -25 || offset_arriere_deg > 25)
+			return 0;
+		candidat->offset_arriere_ddeg = offset_arriere_deg * 10;
+	}
 	if (*champ != '\0' &&
 	    (!lire_champ_profil(&champ, &candidat->fourche_filtre_us) ||
 	     candidat->fourche_filtre_us < 1 || candidat->fourche_filtre_us > FOURCHE_FILTRE_MAX_US))
@@ -1325,11 +1331,19 @@ static uint8_t lire_options_profil(char *nom, Profil *candidat)
 
 	if (*champ != '\0' &&
 	    (!lire_champ_profil(&champ, &candidat->vitesse_max_avant_mm_s) ||
-	     !lire_champ_profil(&champ, &candidat->vitesse_max_arriere_mm_s) || *champ != '\0' ||
+	     !lire_champ_profil(&champ, &candidat->vitesse_max_arriere_mm_s) ||
 	     candidat->vitesse_max_avant_mm_s < 1 ||
 	     candidat->vitesse_max_avant_mm_s > VITESSE_MAX_AVANT_UART_MM_S ||
 	     candidat->vitesse_max_arriere_mm_s < 1 ||
 	     candidat->vitesse_max_arriere_mm_s > VITESSE_MAX_ARRIERE_UART_MM_S))
+		return 0;
+
+	// Avec un bridge récent, la paire en dixièmes remplace les offsets historiques.
+	if (*champ != '\0' &&
+	    (!lire_champ_profil(&champ, &candidat->offset_avant_ddeg) ||
+	     !lire_champ_profil(&champ, &candidat->offset_arriere_ddeg) || *champ != '\0' ||
+	     candidat->offset_avant_ddeg < -250 || candidat->offset_avant_ddeg > 250 ||
+	     candidat->offset_arriere_ddeg < -250 || candidat->offset_arriere_ddeg > 250))
 		return 0;
 
 	candidat->gain_ki_reverse = gain / (float)PROFIL_MICRO;
@@ -1363,8 +1377,8 @@ static void traiter_profil(TrameCommande *trame)
 			.kp = kp / 1000000.0f,
 			.ti = ti / 1000000.0f,
 			.centre = centre,
-			.offset_avant = offset,
-			.offset_arriere = offset,
+			.offset_avant_ddeg = offset * 10,
+			.offset_arriere_ddeg = offset * 10,
 			.gauche = gauche,
 			.droite = droite,
 			.watchdog_ms = watchdog,
@@ -1723,17 +1737,21 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef* htim)
 			AX12_SetGoal(direction_deg);
 	}
 	if (DIR_TYPE == 'H') {
-		// Choisir l’offset selon le sens demandé, même pendant une transition ESC.
-		// Une consigne active nulle utilise l’offset avant. Le watchdog ramène au centre.
+		int32_t direction_ddeg = direction_deg * 10;
 		if (commande_active)
-			direction_deg += vitesse_consigne_mm_s < 0 ? profil.offset_arriere : profil.offset_avant;
-		if (direction_deg < -ANGLE_MAX) direction_deg = -ANGLE_MAX;
-		if (direction_deg > ANGLE_MAX) direction_deg = ANGLE_MAX;
+			direction_ddeg += vitesse_consigne_mm_s < 0 ? profil.offset_arriere_ddeg : profil.offset_avant_ddeg;
+		if (direction_ddeg < -ANGLE_MAX * 10) direction_ddeg = -ANGLE_MAX * 10;
+		if (direction_ddeg > ANGLE_MAX * 10) direction_ddeg = ANGLE_MAX * 10;
 
-		int32_t amplitude = direction_deg <= 0 ?
+		// Interpoler les positions historiques du servo. Une commande entière
+		// garde exactement le même cran, y compris au neutre.
+		int32_t amplitude = direction_ddeg <= 0 ?
 			profil.centre - profil.droite : profil.gauche - profil.centre;
-		int32_t direction_herkulex = profil.centre + (int64_t)direction_deg * amplitude / ANGLE_MAX;
-		controlPositionIJOGHerkuleX(MOT1, -(int) direction_herkulex, 0);
+		int32_t entier = direction_ddeg / 10;
+		int32_t voisin = entier + (direction_ddeg < 0 ? -1 : 1);
+		int angle1 = -(profil.centre + entier * amplitude / ANGLE_MAX);
+		int angle2 = -(profil.centre + voisin * amplitude / ANGLE_MAX);
+		controlPositionIJOGHerkuleXInterpole(MOT1, angle1, angle2, abs(direction_ddeg % 10), 0);
 	}
 	if (DIR_TYPE == 'P') {
 		int32_t dc;

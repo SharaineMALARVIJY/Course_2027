@@ -158,14 +158,20 @@ void changementIDHerkuleX(uint8_t oldID,uint8_t newID)
 	ecritureEEPHerkuleX(oldID,6,data,1);
 }
 
-void controlPositionIJOGHerkuleX(uint8_t ID,int angle,uint8_t temps_depart){
+static uint16_t position_depuis_angle(int angle)
+{
+	// Conversion historique en crans, y compris l'arrondi au cran inférieur.
+	return (uint16_t)((angle + 166.4) * 3.076923);
+}
+
+void controlPositionIJOGHerkuleXInterpole(uint8_t ID, int angle1, int angle2,
+                                         uint8_t dixiemes, uint8_t temps_depart)
+{
 	uint8_t data[6], dataLedRouge[1], message[20];
-	uint16_t position=0,angle_bis;
-	if((angle&0b1000000000000000)==0){
-		position = (uint16_t)((angle+166.4)*3.076923);
-	}else{
-		angle_bis=-angle;
-		position = (uint16_t)(((166.4-angle_bis))*3.076923);
+	uint16_t position = position_depuis_angle(angle1);
+	if (dixiemes != 0) {
+		uint16_t voisin = position_depuis_angle(angle2);
+		position = (position * (10 - dixiemes) + voisin * dixiemes + 5) / 10;
 	}
 	dataLedRouge[0]=4;
 	if((position<=0x03EB)&(position>=0x0015)){
@@ -182,6 +188,11 @@ void controlPositionIJOGHerkuleX(uint8_t ID,int angle,uint8_t temps_depart){
 		ecritureRAMHerkuleX(ID,53,dataLedRouge,1);
 	}
 	return;
+}
+
+void controlPositionIJOGHerkuleX(uint8_t ID, int angle, uint8_t temps_depart)
+{
+	controlPositionIJOGHerkuleXInterpole(ID, angle, angle, 0, temps_depart);
 }
 
 // Utile ????

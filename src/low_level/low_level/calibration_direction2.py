@@ -20,13 +20,17 @@ class SerieDirection:
     def __init__(self, sens, reference, reglages):
         self.champ = f'direction_offset_{sens}_deg'
         self.reference = reference
-        candidats = [reference + variation for variation in reglages['variations_deg']]
+        candidats = [round(reference + variation, 1) for variation in reglages['variations_deg']]
         if any(not -25 <= offset <= 25 for offset in candidats):
             raise ValueError(f'Offsets candidats hors plage pour la marche {sens}')
         self.mesures = {offset: [] for offset in candidats}
         self.passages = deque(candidats * reglages['repetitions'])
         self.verifications = []
         self.phase = 'comparaison'
+        self.essais_fins_restants = reglages['raffinements']
+        self.pas_fin = round(reglages['pas_fin_deg'] * 10)
+        self.repetitions = reglages['repetitions']
+
 
     def meilleur(self):
         mesures = {offset: scores for offset, scores in self.mesures.items() if scores}
@@ -36,23 +40,57 @@ class SerieDirection:
             median(map(abs, mesures[offset])), abs(offset - self.reference)
         ))
 
+    def prochain_raffinement(self):
+        # Travailler en dixièmes entiers pour exclure les candidats déjà testés.
+        reference = round(self.reference * 10)
+        pas = self.pas_fin
+        mesures = {
+            round(offset * 10): median(scores) if min(scores) * max(scores) >= 0 else 0.0
+            for offset, scores in self.mesures.items() if scores
+        }
+        meilleur = round(self.meilleur() * 10)
+        limites = sorted(mesures)
+        intervalles = sorted(
+            ((a, b) for a, b in zip(limites, limites[1:]) if mesures[a] * mesures[b] < 0),
+            key=lambda bornes: (abs(sum(bornes) / 2 - meilleur), bornes[1] - bornes[0]),
+        )
+        for a, b in intervalles:
+            indice = (a - reference) // pas + 1
+            grille = range(reference + indice * pas, b, pas)
+            if grille:
+                return min(grille, key=lambda x: abs(2 * x - (a + b))) / 10
+
+        voisins = [x for x in (meilleur - pas, meilleur + pas) if -250 <= x <= 250 and x not in mesures]
+        if voisins:
+            # En l’absence d’un intervalle utilisable, éprouver un voisin du meilleur angle.
+            return min(voisins, key=lambda x: abs(x - reference)) / 10
+        return None
+
     def ajouter(self, score, repetitions_verification):
         offset = self.passages.popleft()
-        if self.phase == 'comparaison':
+        if self.phase != 'verification':
             self.mesures[offset].append(score)
             if not self.passages:
+                candidat = self.prochain_raffinement() if self.essais_fins_restants else None
+                if candidat is not None:
+                    self.essais_fins_restants -= 1
+                    self.phase = 'raffinement'
+                    self.mesures[candidat] = []
+                    self.passages.extend([candidat] * self.repetitions)
+                    return candidat
                 self.phase = 'verification'
                 self.passages.extend([self.meilleur()] * repetitions_verification)
         else:
             self.verifications.append(score)
             if not self.passages:
                 self.phase = 'terminee'
+        return None
 
     def decrire(self, tolerance):
         offset = self.meilleur()
         if offset is None:
             return 'aucun offset mesuré'
-        infos = f'{offset:+d}°, rotation médiane {median(self.mesures[offset]):+.2f}°/m'
+        infos = f'{offset:+.1f}°, rotation médiane {median(self.mesures[offset]):+.2f}°/m'
         if self.verifications:
             essais = ', '.join(f'{score:+.2f}' for score in self.verifications)
             infos += f', vérifications {essais}°/m'
@@ -68,9 +106,16 @@ class CalibrationDirection2(CalibrationDirection):
             'sens': 'deux',
             'detection_obstacles': False,
             'cap_max_deg': 25.0,
+            'pas_fin_deg': 0.5,
+            'raffinements': 3,
         })
         if self.reglages['sens'] != 'deux' or not 0 < self.reglages['cap_max_deg'] <= 45:
             raise ValueError('Utiliser sens=deux et cap_max_deg dans ]0, 45]')
+        pas = self.reglages['pas_fin_deg']
+        if (not 0.1 <= pas <= 1.0 or not math.isclose(pas * 10, round(pas * 10))
+                or self.reglages['raffinements'] < 0):
+            raise ValueError('pas_fin_deg doit valoir 0,1 à 1,0° par dixièmes et raffinements doit être positif ou nul')
+        self.numero_passage = 0
         self.clavier = clavier
         self.series = {}
         self.prochain_sens = 'avant'
@@ -83,6 +128,10 @@ class CalibrationDirection2(CalibrationDirection):
         self.cap = 0.0
         self.create_service(Trigger, '~/enregistrer', self.enregistrer)
         self.get_logger().info('Entrée pour démarrer ou reprendre | x pour repositionner | q pour enregistrer et quitter.')
+
+    def journal_passage(self, message, normal=True):
+        if not normal:
+            super().journal_passage(message, normal)
 
     def surveiller_obstacles(self):
         return self.reglages['detection_obstacles']
@@ -111,7 +160,7 @@ class CalibrationDirection2(CalibrationDirection):
                 response.message = str(exc)
                 return response
             for sens, serie in self.series.items():
-                self.get_logger().info(f'{sens} : référence {serie.reference:+d}°, candidats {list(serie.mesures)}.')
+                self.get_logger().info(f'{sens} : référence {serie.reference:+.1f}°, candidats {list(serie.mesures)}.')
         if self.reprendre_origine:
             self.x = self.y = self.cap = 0.0
             self.prochain_sens = 'avant'
@@ -268,14 +317,19 @@ class CalibrationDirection2(CalibrationDirection):
         self.enchainer = True
 
     def noter_passage(self):
+        self.numero_passage += 1
         score = math.degrees(self.rotation_rad) / self.distance_mesuree
-        self.get_logger().info(f'{self.sens}, {self.phase}, offset {self.offset:+d}° : '
-                               f'{score:+.2f}°/m sur {self.distance_mesuree:.2f} m, '
-                               f'écart latéral estimé {self.y:+.2f} m depuis le départ.')
         p = self.reglages
-        self.series[self.sens].ajouter(score, p['verifications'])
-        for sens, serie in self.series.items():
-            self.get_logger().info(f'{sens} : {serie.decrire(p["tolerance_deg_par_m"])}.')
+        candidat = self.series[self.sens].ajouter(score, p['verifications'])
+        avant, arriere = (self.series[sens].decrire(p['tolerance_deg_par_m'])
+                          for sens in ('avant', 'arriere'))
+        suite = f' | Prochain candidat {self.sens} : {candidat:+.1f}°' if candidat is not None else ''
+        self.get_logger().info(
+            f'#{self.numero_passage:02d} {self.sens.upper()} {self.phase} '
+            f'{self.offset:+.1f}° → {score:+.2f}°/m ({self.distance_mesuree:.2f} m), '
+            f'écart latéral {self.y:+.2f} m{suite}\n'
+            f'   Meilleurs    AV {avant} | AR {arriere}'
+        )
 
     def colonnes_trace(self):
         return (*super().colonnes_trace(), 'x_m', 'y_m', 'cap_depuis_depart_deg')

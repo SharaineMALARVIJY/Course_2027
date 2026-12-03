@@ -44,6 +44,15 @@ ASSERVISSEMENT_DEFAUT = {
     'integrale_max_arriere': 0.30,
     'frein': -1.0,
 }
+OFFSETS_DIRECTION = ('direction_offset_avant_deg', 'direction_offset_arriere_deg')
+
+
+def type_profil_valide(nom, valeur):
+    if nom in OFFSETS_DIRECTION:
+        return type(valeur) in (int, float)
+    return type(valeur) is type(PROFIL_DEFAUT[nom])
+
+
 PROFIL_DEFAUT = {
     'nom_affiche': '--CoVAPSy 2026--',
     'kp': 0.050,
@@ -100,10 +109,11 @@ class NoeudCommande(Node):
         for nom, defaut in PROFIL_DEFAUT.items():
             champ = parametres.get(nom)
             # Un ancien YAML peut encore définir un offset commun aux deux sens.
-            if champ is None and nom in ('direction_offset_avant_deg', 'direction_offset_arriere_deg'):
+            if champ is None and nom in OFFSETS_DIRECTION:
                 champ = parametres.get('direction_offset_deg')
             valeur = Parameter.from_parameter_msg(champ).value if champ is not None else defaut
-            self.declare_parameter(nom, valeur)
+            descripteur = ParameterDescriptor(dynamic_typing=nom in OFFSETS_DIRECTION)
+            self.declare_parameter(nom, valeur, descripteur)
         self.publisher_profil = self.create_publisher(
             String, '~/profil_applique', QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         )
@@ -149,7 +159,7 @@ class NoeudCommande(Node):
 
     def _envoyer_profil(self, profil):
         """Valider et envoyer le profil dans une seule trame."""
-        if any(type(profil[nom]) is not type(defaut) for nom, defaut in PROFIL_DEFAUT.items()):
+        if any(not type_profil_valide(nom, profil[nom]) for nom in PROFIL_DEFAUT):
             self.get_logger().info(REPONSES_PROFIL[b'invalide'])
             return False
 
@@ -173,11 +183,16 @@ class NoeudCommande(Node):
         )
         vitesse_max_avant = profil['vitesse_max_avant_m_s']
         vitesse_max_arriere = profil['vitesse_max_arriere_m_s']
+        offsets_valides = all(
+            -25 <= offset <= 25
+            and math.isclose(offset * 10, round(offset * 10), abs_tol=1e-8, rel_tol=0.0)
+            for offset in (offset_avant, offset_arriere)
+        )
         if not (0.001 <= vitesse_max_avant <= 95.999 and 0.001 <= vitesse_max_arriere <= 4.0
                 and gains_valides and re.fullmatch(r'[ -~]{1,16}', nom) and ',' not in nom
                 and 0 <= kp <= 1 and 0.05 <= ti <= 10
                 and -30 <= droite < centre < gauche <= 30
-                and -25 <= offset_avant <= 25 and -25 <= offset_arriere <= 25
+                and offsets_valides
                 and 100 <= watchdog <= 10000 and 1 <= fourche_filtre_us <= 100):
             self.get_logger().info(REPONSES_PROFIL[b'invalide'])
             return False
@@ -187,11 +202,16 @@ class NoeudCommande(Node):
         asservissement = ','.join(str(round(profil[champ] * ECHELLE_PROFIL))
                                   for champ in ASSERVISSEMENT_DEFAUT if champ != 'frein')
         frein = round(profil['frein'] * ECHELLE_PROFIL)
+        avant_ddeg, arriere_ddeg = round(offset_avant * 10), round(offset_arriere * 10)
+        # Laisser les profils entiers compatibles avec l'ancien firmware.
+        offsets_fins = (
+            f',{avant_ddeg},{arriere_ddeg}' if avant_ddeg % 10 or arriere_ddeg % 10 else ''
+        )
         trame = (
             f'p,{self._profil_id},{round(kp * ECHELLE_PROFIL)},{round(ti * ECHELLE_PROFIL)},'
-            f'{centre},{offset_avant},{gauche},{droite},{watchdog},{nom},{int(sonar_actif)},'
-            f'{asservissement},1000000,1000000,{frein},{offset_arriere},{fourche_filtre_us},'
-            f'{round(vitesse_max_avant * 1000)},{round(vitesse_max_arriere * 1000)}\r'
+            f'{centre},{int(offset_avant)},{gauche},{droite},{watchdog},{nom},{int(sonar_actif)},'
+            f'{asservissement},1000000,1000000,{frein},{int(offset_arriere)},{fourche_filtre_us},'
+            f'{round(vitesse_max_avant * 1000)},{round(vitesse_max_arriere * 1000)}{offsets_fins}\r'
         ).encode('ascii')
         # Le résultat de la transmission est incertain jusqu'à l'accusé du STM32.
         self.publisher_profil.publish(String(data='null'))
@@ -228,7 +248,7 @@ class NoeudCommande(Node):
             return SetParametersResult(successful=True)
         if self._profil_demarrage is not None or self._profil_en_attente is not None:
             return SetParametersResult(successful=False, reason="Profil STM32 de démarrage en cours")
-        if any(type(valeur) is not type(PROFIL_DEFAUT[nom]) for nom, valeur in modifications.items()):
+        if any(not type_profil_valide(nom, valeur) for nom, valeur in modifications.items()):
             return SetParametersResult(successful=False, reason="Type de paramètre du profil invalide")
 
         profil = {nom: self.get_parameter(nom).value for nom in PROFIL_DEFAUT}

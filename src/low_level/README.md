@@ -241,7 +241,7 @@ de réception du STM32.
 | `kp` | 0,050 | Décimal de 0 à 1 inclus |
 | `ti` | 0,4 s | Décimal de 0,05 à 10 s inclus |
 | `direction_centre_deg` | 0° | Entier, strictement entre les deux butées |
-| `direction_offset_avant_deg`, `direction_offset_arriere_deg` | −3° / −3° | Deux entiers de −25° à +25° inclus |
+| `direction_offset_avant_deg`, `direction_offset_arriere_deg` | −3° / −3° | Deux nombres de −25° à +25° inclus, au dixième de degré |
 | `direction_gauche_deg` | +28° | Entier avec `centre < gauche ≤ +30°` |
 | `direction_droite_deg` | −21° | Entier avec `−30° ≤ droite < centre` |
 | `watchdog_ms` | 500 ms | Entier de 100 à 10 000 ms inclus |
@@ -273,8 +273,10 @@ Dans un ancien YAML, `direction_offset_deg` sert de valeur par défaut
 pour chaque offset absent. Un ancien bridge envoie un offset commun que
 le nouveau firmware applique aux deux sens. La nouvelle trame de profil
 transmet après le frein l’offset arrière, le seuil du filtre de la fourche
-et les deux limites de vitesse en mm/s, avant puis arrière. Flasher le
-firmware à jour avant de lancer le nouveau bridge. La télémétrie UART et le type
+et les deux limites de vitesse en mm/s, avant puis arrière. Pour un
+offset décimal, le bridge ajoute les deux offsets en dixièmes de degré
+à la fin de la trame. Flasher le firmware à jour avant d’utiliser un
+offset décimal. La télémétrie UART et le type
 de `/stm32` restent identiques.
 
 À l’arrêt, on peut modifier un champ à la demande :
@@ -401,11 +403,20 @@ fourche et du gyro, alterne les sens et attend l'arrêt avant de changer
 d'offset ou de sens. Les actions ROS `~/armer`, `~/arreter` et
 `~/enregistrer` correspondent à **Entrée**, **x** et **q**.
 
-Les candidats sont relatifs à l'offset de chaque sens
-(`variations_deg`, par défaut `[-1, 0, 1]`). Le nœud affiche à chaque
-passage l'offset, la rotation en °/m et l'écart latéral estimé. Le CSV
-garde aussi la position et le cap. Après les comparaisons et les
-vérifications, la voiture reste à l'arrêt jusqu'à **q**.
+Les candidats initiaux sont relatifs à l'offset de chaque sens
+(`variations_deg`, par défaut `[-1, 0, 1]`). Ensuite le nœud teste un
+point intermédiaire lorsque deux angles donnent des rotations de
+signes opposés de façon répétable. Sinon il teste un voisin du meilleur
+angle. La grille de raffinement `pas_fin_deg` vaut 0,5° par défaut et
+`raffinements` fixe le maximum de nouveaux angles par sens. Chaque
+angle est réessayé avant de classer les résultats par médiane de la
+rotation absolue. Un pas de 0,1° est possible. Le servo peut appliquer
+le même cran à deux consignes très proches.
+
+Le nœud affiche un résumé par passage avec l'offset, la rotation en
+°/m, l'écart latéral estimé et les meilleures valeurs des deux sens.
+Le CSV garde aussi la position et le cap. Après les comparaisons et
+les vérifications, la voiture reste à l'arrêt jusqu'à **q**.
 
 Par défaut, ce mode utilise la zone déclarée par l'opérateur sans arrêt
 sur lidar ou sonar. `detection_obstacles:=true` réactive les arrêts

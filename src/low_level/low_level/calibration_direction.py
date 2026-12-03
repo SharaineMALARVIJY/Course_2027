@@ -41,8 +41,8 @@ def yaml_avec_offset(texte, champ, offset):
     parametres = entree_yaml(noeud, 'ros__parameters')
     valeur = entree_yaml(parametres, champ)
     if valeur is not None:
-        if not isinstance(valeur, ScalarNode) or valeur.tag != 'tag:yaml.org,2002:int':
-            raise ValueError(f'{champ} doit être un entier dans le YAML')
+        if not isinstance(valeur, ScalarNode) or valeur.tag not in ('tag:yaml.org,2002:int', 'tag:yaml.org,2002:float'):
+            raise ValueError(f'{champ} doit être un nombre dans le YAML')
         return texte[:valeur.start_mark.index] + str(offset) + texte[valeur.end_mark.index:]
     if parametres.flow_style:
         index = parametres.end_mark.index - 1
@@ -150,7 +150,7 @@ class CalibrationDirection(EssaiPropulsion):
     def preparer_sens(self, sens):
         champ = f'direction_offset_{sens}_deg'
         reference = self.profil['parametres'][champ]
-        candidats = [reference + variation for variation in self.reglages['variations_deg']]
+        candidats = [round(reference + variation, 1) for variation in self.reglages['variations_deg']]
         if any(not -25 <= offset <= 25 for offset in candidats):
             raise ValueError(f'Offsets candidats hors plage pour la marche {sens}')
         self.sens = sens
@@ -160,7 +160,7 @@ class CalibrationDirection(EssaiPropulsion):
         self.phase = 'comparaison'
         self.mesures_offsets = {offset: [] for offset in candidats}
         self.passages = deque(candidats * self.reglages['repetitions'])
-        self.get_logger().info(f'Calibration {sens}. Référence {reference:+d}°, candidats {candidats}.')
+        self.get_logger().info(f'Calibration {sens}. Référence {reference:+.1f}°, candidats {candidats}.')
 
     def motif_arret(self, now):
         raison = super().motif_arret(now)
@@ -214,7 +214,7 @@ class CalibrationDirection(EssaiPropulsion):
         else:
             self.demarrer_biais(now)
         response.success = True
-        response.message = f'{self.sens}, {self.phase}, offset {self.offset:+d}°. Immobilité pendant le biais.'
+        response.message = f'{self.sens}, {self.phase}, offset {self.offset:+.1f}°. Immobilité pendant le biais.'
         return response
 
     def demander_profil(self, modifications, now):
@@ -251,7 +251,7 @@ class CalibrationDirection(EssaiPropulsion):
         self.etat = 'biais'
         self.debut_biais = now
         self.gyro_repos.clear()
-        self.get_logger().info(f'{self.champ}={self.offset:+d}° acquitté. Mesure du biais à l’arrêt.')
+        self.journal_passage(f'{self.champ}={self.offset:+.1f}° acquitté. Mesure du biais à l’arrêt.')
 
     def telemetrie(self, msg):
         precedente, reception = self.mesure, self.reception
@@ -341,7 +341,7 @@ class CalibrationDirection(EssaiPropulsion):
                                    f'mesurés {self.distance_mesuree:.2f} m.')
             return
         score = math.degrees(self.rotation_rad) / self.distance_mesuree
-        self.get_logger().info(f'{self.sens}, {self.phase}, offset {self.offset:+d}° : '
+        self.get_logger().info(f'{self.sens}, {self.phase}, offset {self.offset:+.1f}° : '
                                f'{score:+.2f}°/m sur {self.distance_mesuree:.2f} m.')
         if self.phase == 'verification' and abs(score) > self.reglages['tolerance_deg_par_m']:
             self.get_logger().warn('Vérification hors tolérance. YAML inchangé.')
@@ -353,7 +353,7 @@ class CalibrationDirection(EssaiPropulsion):
                 gagnant = min(self.mesures_offsets, key=lambda offset: (
                     median(map(abs, self.mesures_offsets[offset])), abs(offset - self.reference)
                 ))
-                self.get_logger().info(f'Mesures en °/m : {self.mesures_offsets}. Offset retenu : {gagnant:+d}°.')
+                self.get_logger().info(f'Mesures en °/m : {self.mesures_offsets}. Offset retenu : {gagnant:+.1f}°.')
                 self.phase = 'verification'
                 self.passages.extend([gagnant] * self.reglages['verifications'])
         elif not self.passages:
