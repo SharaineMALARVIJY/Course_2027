@@ -4,7 +4,7 @@
 
 Le [guide du paquet low_level](src/low_level/README.md) couvre le lancement
 sur la Pi, le profil Sorbonne1, la télémétrie typée `/stm32` et l’odométrie.
-Il décrit aussi la [calibration alternée de la direction](src/low_level/README.md#calibration-alternée-avant-et-arrière)
+Il décrit aussi la [calibration de la direction](src/low_level/README.md#calibrer-la-direction)
 et la [calibration de l’asservissement](src/low_level/README.md#calibration-de-lasservissement-en-vitesse).
 
 ### Installation sur macOS en natif

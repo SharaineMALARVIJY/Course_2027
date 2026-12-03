@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Calibre l'asservissement en vitesse sur une piste rectiligne."""
 
 from collections import defaultdict
@@ -6,20 +5,18 @@ from dataclasses import dataclass
 import json
 import math
 import os
-from pathlib import Path
 import select
 from statistics import median
 import time
 
-from ament_index_python.packages import get_package_share_directory
 from low_level.msg import Stm32Debug
 from rcl_interfaces.srv import SetParametersAtomically
 from rclpy.parameter import Parameter
 from std_srvs.srv import Trigger
 import yaml
 
-from calibration_direction import ecrire_offsets, lire_yaml
-from course_2027_mouvement import EssaiPropulsion, lancer_interactif
+from .essai_rectiligne import EssaiRectiligne
+from .profil import chemin_profil, ecrire_parametres_profil, lire_yaml
 
 
 VITESSES = {'avant': (0.3, 0.9, 1.5, 2.1), 'arriere': (0.3, 0.6, 0.9, 1.2)}
@@ -38,9 +35,9 @@ PHASES_ETAPE = {
     'validation': ('validation',),
 }
 NOEUD_ETAPE = {
-    'pi': 'calibration_propulsion',
-    'auxiliaires': 'calibration_anticipation',
-    'validation': 'validation_propulsion',
+    'pi': 'calibration_propulsion1',
+    'auxiliaires': 'calibration_propulsion2',
+    'validation': 'calibration_propulsion3',
 }
 
 
@@ -185,7 +182,7 @@ def meilleur_reglage_auxiliaire(resultats, champs, courant, objectifs, repetitio
     ))
 
 
-class CalibrationPropulsion(EssaiPropulsion):
+class CalibrationPropulsion(EssaiRectiligne):
     def __init__(self, clavier=None, *, etape='pi'):
         self.etape = etape
         super().__init__(NOEUD_ETAPE[etape], {
@@ -200,20 +197,13 @@ class CalibrationPropulsion(EssaiPropulsion):
             'repetitions_auxiliaires': 1,
             'variation_anticipation': 0.2,
             'cap_max_deg': 25.0,
-        }, utiliser_lidar=False, activer_csv=False)
+        })
         p = self.reglages
         if (min(p['repetitions'], p['validations'], p['repetitions_auxiliaires']) < 1
                 or not 1 <= p['cap_max_deg'] <= 45
                 or not all(0 < p[nom] <= 0.5 for nom in ('variation_kp', 'variation_ti', 'variation_anticipation'))):
             raise ValueError('Répétitions, variations de gains ou cap_max_deg hors plage')
-        nom = p['profil'].lower()
-        if not nom or Path(nom).name != nom or nom in ('.', '..'):
-            raise ValueError('Nom de profil invalide')
-        chemin = (Path(p['fichier_profil']).expanduser() if p['fichier_profil'] else
-                  Path(get_package_share_directory('low_level')) / 'config' / f'{nom}.yaml')
-        if chemin.name.lower() != f'{nom}.yaml':
-            raise ValueError('Le nom du fichier YAML doit correspondre au profil actif')
-        self.chemin_profil = chemin.resolve(strict=True)
+        self.chemin_profil = chemin_profil(p['profil'], p['fichier_profil'])
         if etape != 'validation' and not os.access(self.chemin_profil.parent, os.W_OK):
             raise ValueError(f'Répertoire du profil en lecture seule : {self.chemin_profil.parent}')
         self.yaml_profil = lire_yaml(self.chemin_profil)
@@ -248,12 +238,6 @@ class CalibrationPropulsion(EssaiPropulsion):
         quitter = 'quitter' if etape == 'validation' else 'enregistrer et quitter'
         self.get_logger().info(f'Entrée pour démarrer, demander le repositionnement ou reprendre | q pour {quitter}. '
                                'Préparer une piste rectiligne dégagée. Aucun contrôle d’obstacle.')
-
-    def surveiller_obstacles(self):
-        return False
-
-    def obstacle(self, now):
-        return None
 
     def journal(self, evenement, **donnees):
         self.get_logger().info(f'{evenement} {json.dumps(donnees, ensure_ascii=False, allow_nan=False)}')
@@ -822,7 +806,7 @@ class CalibrationPropulsion(EssaiPropulsion):
         elif self.action == 'sauvegarde':
             try:
                 if self.gains_a_ecrire:
-                    ecrire_offsets(self.chemin_profil, self.yaml_profil, self.gains_a_ecrire)
+                    ecrire_parametres_profil(self.chemin_profil, self.yaml_profil, self.gains_a_ecrire)
                     self.journal('ENREGISTREMENT_PROPULSION', etape=self.etape,
                                  fichier=str(self.chemin_profil), reglages=self.gains_a_ecrire)
                 elif not self.terminee:
@@ -873,8 +857,3 @@ class CalibrationPropulsion(EssaiPropulsion):
                 self.finir_passage(now)
             elif self.etat == 'arret_non_confirme':
                 self.echec('Immobilité non confirmée après arrêt')
-
-
-
-if __name__ == '__main__':
-    lancer_interactif(CalibrationPropulsion)

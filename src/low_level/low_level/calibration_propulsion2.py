@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Compare les réglages d'anticipation et les bornes d'intégrale."""
 
-from calibration_propulsion import CalibrationPropulsion
-from course_2027_mouvement import lancer_interactif
+from modules.essai_rectiligne import lancer_interactif
+from modules.propulsion import CalibrationPropulsion
 
 
 if __name__ == '__main__':

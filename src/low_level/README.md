@@ -87,9 +87,8 @@ source install/setup.bash
 ```
 
 Reconstruire `low_level` après une modification du bridge, de
-l’odométrie ou de la calibration. Ajouter `tests` à la sélection si le
-paquet d’essai change. Les exécutables Python de `low_level` gardent leur
-nom de fichier, extension `.py` comprise. Reconstruire aussi après une
+l’odométrie ou de la calibration. Les exécutables Python de `low_level`
+gardent leur nom de fichier, extension `.py` comprise. Reconstruire aussi après une
 modification de `Stm32Telemetry.msg` ou l’ajout d’un fichier à installer.
 
 ```sh
@@ -148,7 +147,10 @@ utilisent la clé de premier niveau `bridge_stm32`.
 Le paramètre de lancement `profil` vaut `Sorbonne1` par défaut. Le bridge
 charge [`config/sorbonne1.yaml`](config/sorbonne1.yaml) depuis le répertoire
 partagé du paquet ROS. Le nom du fichier est dérivé du nom de profil en
-minuscules. Pour observer la télémétrie depuis un autre terminal :
+minuscules. Le bridge et les calibrateurs résolvent ces chemins dans le
+[module des profils](low_level/modules/profil.py). Le bridge y lit les
+paramètres ROS et les calibrateurs y écrivent les valeurs retenues.
+Pour observer la télémétrie depuis un autre terminal :
 
 ```sh
 ros2 topic echo /stm32
@@ -157,8 +159,9 @@ ros2 topic hz /stm32
 
 ## Fonctionnement du bridge STM32
 
-- UART sur `/dev/ttyACM0` à 115200 bauds, 8N1. La lecture conserve les
-  fragments jusqu’à la fin de ligne et l’écriture est bornée à 50 ms.
+- UART sur `/dev/ttyACM0` à 115200 bauds, 8N1. Le bridge découpe les
+  octets reçus en lignes et conserve le dernier fragment incomplet.
+  L’écriture est bornée à 50 ms.
   Le STM32 émet la télémétrie par interruption pour pouvoir rafraîchir
   l’écran pendant la transmission.
 - Le bridge souscrit à `cmd_ackermann` (`ackermann_msgs/msg/AckermannDrive`).
@@ -353,11 +356,10 @@ avec zéro comme valeur initiale.
 
 ## Calibrer la direction
 
-Régler la direction avant les gains de propulsion. Choisir une zone
-dégagée et reproductible où la voiture peut rouler deux mètres dans
-le sens testé, avec une marge supplémentaire après l'arrêt. Le lidar
-surveille l'avant et le sonar l'arrière. Garder la téléopération et les
-autres sources de commandes arrêtées pendant la calibration.
+Régler la direction avant les gains de propulsion. Placer la voiture
+en ligne droite avec **3,5 m libres devant elle** par défaut, arrêt
+compris. Arrêter la téléopération et les autres sources de commande,
+puis démarrer le bringup.
 
 ```sh
 colcon build --symlink-install --packages-select low_level
@@ -365,67 +367,10 @@ source install/setup.bash
 ros2 launch low_level car_bringup.launch.py
 ```
 
-Dans un autre terminal avec le même environnement ROS :
+Dans un autre terminal interactif avec le même environnement ROS :
 
 ```sh
-ros2 run low_level calibration_direction.py --ros-args -p profil:=Sorbonne1 -p sens:=avant -p distance_max_m:=3.5 -p pas_fin_deg:=0.2
-```
-
-Replacer la voiture au point de départ avant **chaque** armement. Le nœud
-applique l'offset du passage à l'arrêt, attend l'acquittement du STM32 et
-mesure le biais du gyroscope pendant deux secondes. Laisser la voiture
-immobile pendant cette phase. Le passage démarre ensuite automatiquement
-avec un braquage commandé à zéro.
-
-```sh
-ros2 service call /calibration_direction/armer std_srvs/srv/Trigger '{}'
-ros2 service call /calibration_direction/arreter std_srvs/srv/Trigger '{}'
-```
-
-- `sens` accepte `avant`, `arriere` ou `deux` (avant puis arrière).
-  Le sonar doit être activé pour un passage arrière.
-- `variations_deg` vaut `[-1, 0, 1]` par défaut, par rapport à l'offset
-  actif au début de la calibration du sens. Avec une référence de
-  −3°, les candidats sont −4°, −3° et −2°.
-- Le nœud affine ensuite sur une grille de `pas_fin_deg` **0,2°** autour
-  de la référence, avec au plus cinq candidats supplémentaires
-  (`raffinements`). Le pas désigne la résolution de recherche.
-- `repetitions` et `verifications` valent deux par défaut. Le nœud
-  retient le candidat ayant la médiane des rotations absolues par
-  mètre la plus faible. Chaque passage de vérification doit respecter
-  `tolerance_deg_par_m` (3°/m par défaut).
-- `distance_max_m` est le budget total **par passage**, arrêt compris.
-  Il vaut **3,5 m** par défaut et s’affiche au lancement.
-  Le nœud réserve la distance d'arrêt, écarte les 12 premiers cm de
-  mouvement et exige au moins 35 cm de mesures pour calculer le score.
-  `vitesse` est une magnitude de 0,4 à 0,6 m/s.
-
-Le terminal présente le résultat des passages. Le signe du mouvement
-peut provenir du repli ESC. La confirmation
-d'immobilité reste requise avant d'appliquer un offset et de mesurer le
-biais. Une perte de l'IMU, un obstacle ou une mesure indisponible
-interrompt le passage.
-
-Après la réussite de toutes les vérifications demandées, le nœud écrit
-en une fois les offsets dans le profil fourni par le paquet `low_level`.
-Avec `--symlink-install`, le lien est résolu vers
-`src/low_level/config/<profil>.yaml` quel que soit le répertoire courant.
-Pour une installation par copie, `fichier_profil` permet de viser
-explicitement le YAML source.
-Si la calibration s'interrompt ou échoue, le YAML garde ses valeurs
-initiales et le dernier offset d'essai acquitté reste actif sur le
-STM32 jusqu'au prochain chargement du profil.
-
-### Calibration alternée avant et arrière
-
-`calibration_direction2` utilise le même gyroscope et compare les deux
-sens au cours d'une seule campagne. Placer la voiture orientée dans la
-direction du parcours, avec la distance indiquée libre devant elle et
-la place nécessaire à l'arrêt. Démarrer le bringup, puis lancer dans un
-terminal interactif avec le même environnement ROS :
-
-```sh
-ros2 run low_level calibration_direction2.py --ros-args \
+ros2 run low_level calibration_direction.py --ros-args \
   -p profil:=Sorbonne1 -p distance_max_m:=3.5 -p pas_fin_deg:=0.2
 ```
 
@@ -442,7 +387,8 @@ ros2 run low_level calibration_direction2.py --ros-args \
 Le budget `distance_max_m` (3,5 m par défaut) délimite la zone le long du
 cap initial, arrêt compris. Le nœud estime la position à partir de la
 fourche et du gyro, alterne les sens et attend l'arrêt avant de changer
-d'offset ou de sens. Les actions ROS `~/armer`, `~/arreter` et
+d'offset ou de sens. Après chaque application d’offset, il mesure le
+biais du gyroscope pendant deux secondes à l’arrêt. Les actions ROS `~/armer`, `~/arreter` et
 `~/enregistrer` correspondent au démarrage, à la pause et à l’enregistrement.
 
 Les candidats initiaux sont relatifs à l'offset de chaque sens
@@ -452,7 +398,8 @@ signes opposés de façon répétable. Sinon il teste un voisin du meilleur
 angle. La grille de raffinement `pas_fin_deg` vaut 0,2° par défaut et
 `raffinements` vaut cinq nouveaux angles au maximum par sens. Chaque
 angle est réessayé avant de classer les résultats par médiane de la
-rotation absolue. Un pas de 0,1° est possible. Le servo peut appliquer
+rotation absolue. Le seuil des vérifications `tolerance_deg_par_m`
+vaut 3°/m par défaut. Un pas de 0,1° est possible. Le servo peut appliquer
 le même cran à deux consignes très proches.
 
 Le nœud affiche un résumé par passage avec l'offset, la rotation en
@@ -460,11 +407,12 @@ Le nœud affiche un résumé par passage avec l'offset, la rotation en
 Après les comparaisons et les vérifications, la voiture reste à l'arrêt
 jusqu'à **q**.
 
-Par défaut, ce mode utilise la zone déclarée par l'opérateur sans arrêt
-sur lidar ou sonar. `detection_obstacles:=true` réactive les arrêts
-sur distance (et exige le sonar actif pour le recul). Les limites de
-distance, de durée et de cap (`cap_max_deg`, 25° par défaut) et l'arrêt
-sur perte de la télémétrie ou de l'IMU restent actifs.
+Préparer une zone dégagée pour la calibration. Les limites de distance,
+de durée et de cap (`cap_max_deg`, 25° par défaut) et l’arrêt sur perte
+de télémétrie ou d’IMU restent actifs.
+
+Les outils de calibration ne s’abonnent pas au lidar et ne consultent
+pas le sonar. Le bringup continue à lancer le lidar pour les autres usages.
 
 ### Calibration de l’asservissement en vitesse
 
@@ -475,15 +423,15 @@ Chaque outil affiche sa valeur de `distance_max_m` au lancement.
 
 ```sh
 # Étape 1, facultative si le PI du profil actif sert de référence.
-ros2 run low_level calibration_propulsion.py --ros-args \
+ros2 run low_level calibration_propulsion1.py --ros-args \
   -p profil:=Sorbonne1 -p distance_max_m:=4.0
 
 # Étape 2, anticipation et bornes d’intégrale.
-ros2 run low_level calibration_anticipation.py --ros-args \
+ros2 run low_level calibration_propulsion2.py --ros-args \
   -p profil:=Sorbonne1 -p distance_max_m:=4.0
 
-# Étape 3, contrôle du profil candidat à réglages fixes.
-ros2 run low_level validation_propulsion.py --ros-args \
+# Étape 3, contrôle du profil actif à réglages fixes.
+ros2 run low_level calibration_propulsion3.py --ros-args \
   -p profil:=Sorbonne1 -p distance_max_m:=4.0
 ```
 

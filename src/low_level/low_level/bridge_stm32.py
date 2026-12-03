@@ -1,24 +1,29 @@
 #!/usr/bin/env python3
-from ackermann_msgs.msg import AckermannDrive
-from ament_index_python.packages import get_package_share_directory
+"""Transport des commandes, de la télémétrie et des profils STM32 sur l’UART."""
+
 import json
-from pathlib import Path
-from rcl_interfaces.msg import ParameterDescriptor, SetParametersResult
-import rclpy
-from rclpy.executors import ExternalShutdownException
-from rclpy.node import Node
-from rclpy.parameter import Parameter, parameter_dict_from_yaml_file
-from rclpy.qos import DurabilityPolicy, QoSProfile
-from std_msgs.msg import String
-from rclpy.signals import SignalHandlerOptions
-import serial as s
+import math
+import re
 import select
 import signal
 import sys
 import time
-import math
-import re # pour la lecture
+
+from ackermann_msgs.msg import AckermannDrive
 from low_level.msg import Stm32Debug, Stm32Telemetry
+from rcl_interfaces.msg import ParameterDescriptor, SetParametersResult
+import rclpy
+from rclpy.executors import ExternalShutdownException
+from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile
+from rclpy.signals import SignalHandlerOptions
+import serial as s
+from std_msgs.msg import String
+
+from modules.profil import (
+    ASSERVISSEMENT_DEFAUT, ECHELLE_PROFIL, OFFSETS_DIRECTION, PROFIL_DEFAUT,
+    PROFIL_MAX_TRANSMISSIBLE, charger_profil, type_profil_valide,
+)
 
 
 TELEMETRIE_MAX_OCTETS = 160
@@ -37,44 +42,6 @@ PROFIL_ATTENTE_S = 1.0
 PROFIL_DEMARRAGE_S = 5.0
 PROFIL_ARRET_S = 3.0
 NOM_PROFIL_ARRET = 'default_stm32'
-ECHELLE_PROFIL = 1_000_000
-# Le récepteur accepte jusqu'à huit chiffres décimaux par champ numérique.
-PROFIL_MAX_TRANSMISSIBLE = 99_999_999 / ECHELLE_PROFIL
-ASSERVISSEMENT_DEFAUT = {
-    'anticipation_max': 0.04,
-    'anticipation_facteur': 0.16,
-    'integrale_max_avant': 1.0,
-    'integrale_max_arriere': 0.30,
-    'frein': -1.0,
-}
-OFFSETS_DIRECTION = ('direction_offset_avant_deg', 'direction_offset_arriere_deg')
-
-
-def type_profil_valide(nom, valeur):
-    if nom in OFFSETS_DIRECTION:
-        return type(valeur) in (int, float)
-    return type(valeur) is type(PROFIL_DEFAUT[nom])
-
-
-PROFIL_DEFAUT = {
-    'nom_affiche': '--CoVAPSy 2026--',
-    'kp_avant': 0.050,
-    'kp_arriere': 0.050,
-    'ti_avant': 0.4,
-    'ti_arriere': 0.2,
-    'direction_centre_deg': 0,
-    'direction_offset_avant_deg': -3,
-    'direction_offset_arriere_deg': -3,
-    'direction_gauche_deg': 30,
-    'direction_droite_deg': -30,
-    'watchdog_ms': 2000,
-    'fourche_filtre_us': 20,
-    'sonar_actif': False,
-    'telemetrie_debug': False,
-    'vitesse_max_avant_m_s': 4.0,
-    'vitesse_max_arriere_m_s': 2.0,
-    **ASSERVISSEMENT_DEFAUT,
-}
 REPONSES_PROFIL = {
     b'ok': 'Profil STM32 appliqué',
     b'invalide': 'Profil STM32 refusé, valeurs invalides',
@@ -83,45 +50,16 @@ REPONSES_PROFIL = {
 }
 
 
-def charger_profil(nom_profil):
-    if not nom_profil or Path(nom_profil).name != nom_profil:
-        raise ValueError(f"Nom de profil invalide : {nom_profil!r}")
-    fichier = Path(get_package_share_directory('low_level')) / 'config' / f'{nom_profil.lower()}.yaml'
-    if not fichier.is_file():
-        raise FileNotFoundError(f"Profil {nom_profil!r} introuvable : {fichier}")
-
-    parametres = parameter_dict_from_yaml_file(str(fichier), target_nodes=['bridge_stm32'])
-    valeurs = {nom: Parameter.from_parameter_msg(champ).value for nom, champ in parametres.items()}
-    # Compléter les champs directionnels des anciens fichiers YAML.
-    for ancien, champs in (
-        ('direction_offset_deg', OFFSETS_DIRECTION),
-        ('kp', ('kp_avant', 'kp_arriere')),
-        ('ti', ('ti_avant',)),
-    ):
-        if ancien in valeurs:
-            for champ in champs:
-                valeurs.setdefault(champ, valeurs[ancien])
-    if 'ti_arriere' not in valeurs and ('ti' in valeurs or 'Gain_Ki_Reverse' in valeurs):
-        ti = valeurs.get('ti_avant', PROFIL_DEFAUT['ti_avant'])
-        gain = valeurs.get('Gain_Ki_Reverse', 2.0)
-        if type(gain) is not float or not 1 / ECHELLE_PROFIL <= gain <= PROFIL_MAX_TRANSMISSIBLE or type(ti) is not float:
-            raise ValueError(f"Anciens gains PI invalides dans {fichier}")
-        valeurs['ti_arriere'] = ti / gain
-    return {nom: valeurs.get(nom, defaut) for nom, defaut in PROFIL_DEFAUT.items()}
-
-
 class NoeudCommande(Node):
     def __init__(self, port_serie):
         super().__init__('bridge_stm32')
         self._port_serie = port_serie
         self._arret = False
         self._immobile = False
-        # écriture
         # Un fragment peut subsister si le bridge précédent s’est arrêté pendant une écriture.
         self._resynchroniser_ecriture = True
         self.create_subscription(AckermannDrive, 'cmd_ackermann', self._cmd_ackermann_callback, 1)
-        
-        # lecture
+
         self._ligne_rx = bytearray()
         self._ligne_rx_trop_longue = False
         self.publisher_stm32 = self.create_publisher(Stm32Telemetry, 'stm32', 10)
@@ -152,6 +90,7 @@ class NoeudCommande(Node):
         hz = self.declare_parameter('publication_hz', PUBLICATION_HZ_MAX).value
         if not self._frequence_valide(hz):
             raise SystemExit("publication_hz doit être un entier de 20 à 40 Hz")
+        self._attendre_trame = hz == PUBLICATION_HZ_MAX
         self.timer_lecture = self.create_timer(1.0 / hz, self._lire_port_serie_callback)
         self.add_on_set_parameters_callback(self._modifier_profil)
         self.add_post_set_parameters_callback(self._modifier_timer_publication)
@@ -265,6 +204,7 @@ class NoeudCommande(Node):
         for parametre in parametres:
             if parametre.name == 'publication_hz':
                 self.timer_lecture.timer_period_ns = round(1_000_000_000 / parametre.value)
+                self._attendre_trame = parametre.value == PUBLICATION_HZ_MAX
                 self.timer_lecture.reset()
 
     def _modifier_profil(self, parametres):
@@ -297,8 +237,10 @@ class NoeudCommande(Node):
 
     def _decoder_reponse_profil(self, trame):
         """Associer la réponse au profil en cours grâce à son identifiant UART."""
+        if self._profil_en_attente is None:
+            return
         match = re.fullmatch(rb'p,([0-9]{1,8}),(ok|invalide|mouvement|expire)', trame)
-        if match and self._profil_en_attente is not None and int(match[1]) == self._profil_id:
+        if match and int(match[1]) == self._profil_id:
             self._profil_resultat = match[2]
             self._profil_en_attente = None
             if self._arret:
@@ -315,7 +257,7 @@ class NoeudCommande(Node):
         """Lire l’UART, suivre l’envoi du profil et publier au plus un échantillon frais."""
         self._lire_port_serie()
         # À cadence égale, laisser un court créneau à la trame qui arrive juste après le timer.
-        if self._derniere_mesure is None and self.get_parameter('publication_hz').value == PUBLICATION_HZ_MAX:
+        if self._derniere_mesure is None and self._attendre_trame:
             fin = time.monotonic() + ATTENTE_TRAME_S
             try:
                 while self._derniere_mesure is None:
@@ -348,26 +290,38 @@ class NoeudCommande(Node):
     def _lire_port_serie(self):
         """Conserver les fragments et distribuer les lignes CRLF une fois complètes."""
         try:
-            donnees = self._port_serie.read(min(self._port_serie.in_waiting, LECTURE_MAX_OCTETS))
+            taille = min(self._port_serie.in_waiting, LECTURE_MAX_OCTETS)
+            if not taille:
+                return
+            donnees = self._port_serie.read(taille)
         except (s.SerialException, OSError) as exc:
             if self._arret:
                 raise
             self.get_logger().error(f"Erreur de lecture série : {exc}")
             return
 
-        for octet in donnees:
-            if octet == ord('\n'):
-                if not self._ligne_rx_trop_longue and self._ligne_rx.endswith(b'\r'):
-                    trame = self._ligne_rx[:-1]
-                    if trame.startswith(b'p,'):
-                        self._decoder_reponse_profil(trame)
+        # Découper par ligne en C avec bytes.split. Seule la dernière ligne
+        # incomplète doit rester en mémoire entre deux lectures série.
+        lignes = donnees.split(b'\n')
+        for fragment in lignes[:-1]:
+            if not self._ligne_rx_trop_longue and len(self._ligne_rx) + len(fragment) <= TELEMETRIE_MAX_OCTETS:
+                ligne = self._ligne_rx + fragment if self._ligne_rx else fragment
+                if ligne.endswith(b'\r'):
+                    if ligne.startswith(b'p,'):
+                        self._decoder_reponse_profil(ligne[:-1])
                     else:
-                        self._decoder_trame_stm32(trame)
-                self._ligne_rx.clear()
-                self._ligne_rx_trop_longue = False
-            elif len(self._ligne_rx) < TELEMETRIE_MAX_OCTETS:
-                self._ligne_rx.append(octet)
+                        self._decoder_trame_stm32(ligne[:-1])
+            self._ligne_rx.clear()
+            self._ligne_rx_trop_longue = False
+
+        fragment = lignes[-1]
+        if not self._ligne_rx_trop_longue:
+            if len(self._ligne_rx) + len(fragment) <= TELEMETRIE_MAX_OCTETS:
+                self._ligne_rx.extend(fragment)
             else:
+                # Jeter ce qui a déjà été mis en tampon et ignorer la ligne
+                # jusqu'au prochain saut de ligne, même si les lectures se fragmentent.
+                self._ligne_rx.clear()
                 self._ligne_rx_trop_longue = True
 
     def _decoder_trame_stm32(self, trame):
