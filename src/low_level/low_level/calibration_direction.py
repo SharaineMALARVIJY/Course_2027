@@ -10,6 +10,7 @@ from statistics import median, pstdev
 import tempfile
 import time
 
+from ament_index_python.packages import get_package_share_directory
 from rcl_interfaces.srv import SetParametersAtomically
 from rclpy.parameter import Parameter
 import yaml
@@ -114,7 +115,11 @@ class CalibrationDirection(EssaiPropulsion):
         nom = p['profil'].lower()
         if not nom or Path(nom).name != nom or nom in ('.', '..'):
             raise ValueError('Nom de profil invalide')
-        chemin = Path(p['fichier_profil'] or f'src/low_level/config/{nom}.yaml').expanduser()
+        if p['fichier_profil']:
+            chemin = Path(p['fichier_profil']).expanduser()
+        else:
+            chemin = Path(get_package_share_directory('low_level')) / 'config' / f'{nom}.yaml'
+        # Une installation symlink pointe sur le profil source suivi par Git.
         self.chemin_profil = chemin.resolve(strict=True)
         if chemin.name.lower() != f'{nom}.yaml':
             raise ValueError('Le nom du fichier YAML doit correspondre au profil actif')

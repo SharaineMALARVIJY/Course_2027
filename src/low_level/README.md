@@ -322,8 +322,7 @@ source install/setup.bash
 ros2 launch low_level car_bringup.launch.py
 ```
 
-Depuis la racine du dépôt, dans un autre terminal avec le même
-environnement ROS :
+Dans un autre terminal avec le même environnement ROS :
 
 ```sh
 ros2 run low_level calibration_direction.py --ros-args -p profil:=Sorbonne1 -p sens:=avant -p distance_max_m:=2.0 -p vitesse:=0.4
@@ -363,8 +362,11 @@ biais. Une perte de l'IMU, un obstacle ou une mesure indisponible
 interrompt le passage.
 
 Après la réussite de toutes les vérifications demandées, le nœud écrit
-en une fois les offsets dans `src/low_level/config/<profil>.yaml`.
-`fichier_profil` permet d'indiquer explicitement le chemin du YAML source.
+en une fois les offsets dans le profil fourni par le paquet `low_level`.
+Avec `--symlink-install`, le lien est résolu vers
+`src/low_level/config/<profil>.yaml` quel que soit le répertoire courant.
+Pour une installation par copie, `fichier_profil` permet de viser
+explicitement le YAML source.
 Si la calibration s'interrompt ou échoue, le YAML garde ses valeurs
 initiales et le dernier offset d'essai acquitté reste actif sur le
 STM32 jusqu'au prochain chargement du profil.
@@ -374,8 +376,8 @@ STM32 jusqu'au prochain chargement du profil.
 `calibration_direction2` utilise le même gyroscope et compare les deux
 sens au cours d'une seule campagne. Placer la voiture orientée dans la
 direction du parcours, avec la distance indiquée libre devant elle et
-la place nécessaire à l'arrêt. Démarrer le bringup, puis lancer depuis
-la racine du dépôt dans un terminal interactif :
+la place nécessaire à l'arrêt. Démarrer le bringup, puis lancer dans un
+terminal interactif avec le même environnement ROS :
 
 ```sh
 ros2 run low_level calibration_direction2.py --ros-args \
