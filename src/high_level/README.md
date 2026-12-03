@@ -60,7 +60,8 @@ Avec le firmware actuel, le risque de recul subsiste si le neutre
 arrive trop tard.
 
 La consigne de direction est affichée et réglée en degrés. Le nœud
-la convertit en radians au moment de publier le message `AckermannDrive`.
+la borne à **−30° et +30°** avant de la convertir en radians pour
+publier le message `AckermannDrive`.
 Les pas restent au moins égaux à 0,05 m/s et 0,5°.
 
 Le nœud `/teleop` affiche à **1 Hz** la vitesse mesurée par le STM32,

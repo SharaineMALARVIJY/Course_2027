@@ -18,6 +18,7 @@ from rclpy.signals import SignalHandlerOptions
 
 AJUSTEMENT_VITESSE = 0.05
 AJUSTEMENT_DIRECTION = 0.5
+BRAQUAGE_MAX_DEG = 30.0
 PERIODE_COMMANDE_S = 0.05
 PERIODE_AFFICHAGE_S = 1.0
 FRAICHEUR_VITESSE_S = 0.15
@@ -157,7 +158,8 @@ class Teleop(Node):
                     else:
                         vitesse, direction = FLECHES[touche]
                         self.vitesse = round(self.vitesse + vitesse * self.pas_vitesse, 10)
-                        self.direction = round(self.direction + direction * self.pas_direction, 10)
+                        braquage = round(self.direction + direction * self.pas_direction, 10)
+                        self.direction = max(-BRAQUAGE_MAX_DEG, min(BRAQUAGE_MAX_DEG, braquage))
                 self.afficher_commande()
             elif touche in ('u', 'i'):
                 delta = AJUSTEMENT_VITESSE if touche == 'u' else -AJUSTEMENT_VITESSE
