@@ -28,7 +28,7 @@ Dans un second terminal SSH, avec un terminal interactif (`ssh -t`) :
 
 ```sh
 source ~/ros2_ws/install/setup.bash
-ros2 run high_level car_teleop
+ros2 run high_level teleop
 ```
 
 Le clavier peut aussi tourner sur un autre ordinateur si le paquet y
@@ -63,16 +63,26 @@ La consigne de direction est affichée et réglée en degrés. Le nœud
 la convertit en radians au moment de publier le message `AckermannDrive`.
 Les pas restent au moins égaux à 0,05 m/s et 0,5°.
 
+Le nœud `/teleop` affiche à **1 Hz** la vitesse mesurée par le STM32,
+la consigne et l’écart signé (vitesse mesurée moins consigne). Une
+mesure trop ancienne ou invalide est signalée comme indisponible.
+Pour désactiver l’affichage en cours de téléopération :
+
+```sh
+ros2 param set /teleop afficher_vitesse false
+```
+
 | Paramètre | Valeur par défaut |
 | --- | --- |
 | `topic_name` | `/cmd_ackermann` |
 | `linear_speed_increment` | `0.5` m/s |
 | `steering_angle_increment_deg` | `20.0`° |
+| `afficher_vitesse` | `true` |
 
 Exemple de démarrage avec des pas plus fins :
 
 ```sh
-ros2 run high_level car_teleop --ros-args \
+ros2 run high_level teleop --ros-args \
   -p topic_name:=/cmd_ackermann \
   -p linear_speed_increment:=0.25 \
   -p steering_angle_increment_deg:=5.0

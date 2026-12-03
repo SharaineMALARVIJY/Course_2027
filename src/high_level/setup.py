@@ -16,7 +16,7 @@ setup(
     license='Apache-2.0',
     entry_points={
         'console_scripts': [
-            'car_teleop = high_level.car_teleop_node:main',
+            'teleop = high_level.teleop:main',
         ],
     },
 )

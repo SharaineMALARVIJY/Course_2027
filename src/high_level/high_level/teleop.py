@@ -19,6 +19,7 @@ from rclpy.signals import SignalHandlerOptions
 AJUSTEMENT_VITESSE = 0.05
 AJUSTEMENT_DIRECTION = 0.5
 PERIODE_COMMANDE_S = 0.05
+PERIODE_AFFICHAGE_S = 1.0
 FRAICHEUR_VITESSE_S = 0.15
 SEUIL_FREIN_M_S = 0.035
 CONSIGNE_FREIN_M_S = -0.01
@@ -31,14 +32,15 @@ FLECHES = {
 }
 
 
-class CarTeleopNode(Node):
+class Teleop(Node):
     """Publier les consignes incrémentales produites par le clavier."""
 
     def __init__(self):
-        super().__init__('car_teleop_node')
+        super().__init__('teleop')
         topic = self.declare_parameter('topic_name', '/cmd_ackermann').value
         self.pas_vitesse = self.declare_parameter('linear_speed_increment', 0.5).value
         self.pas_direction = self.declare_parameter('steering_angle_increment_deg', 20.0).value
+        self.declare_parameter('afficher_vitesse', True)
         self.commandes = self.create_publisher(AckermannDrive, topic, 1)
         self.create_subscription(Stm32Telemetry, '/stm32', self.actualiser_vitesse, 1)
         self.vitesse = 0.0
@@ -48,9 +50,9 @@ class CarTeleopNode(Node):
         self.commande_definie = False
         self.freine = False
         self.verrou = threading.Lock()
-        self.timer = self.create_timer(
-            PERIODE_COMMANDE_S, self.republier, clock=Clock(clock_type=ClockType.STEADY_TIME),
-        )
+        horloge = Clock(clock_type=ClockType.STEADY_TIME)
+        self.timer = self.create_timer(PERIODE_COMMANDE_S, self.republier, clock=horloge)
+        self.timer_affichage = self.create_timer(PERIODE_AFFICHAGE_S, self.afficher_suivi_vitesse, clock=horloge)
 
     def publier(self, vitesse, direction):
         self.commandes.publish(AckermannDrive(
@@ -60,6 +62,25 @@ class CarTeleopNode(Node):
 
     def afficher_commande(self):
         click.echo(f'Vitesse {self.vitesse:+.3f} m/s | Direction {self.direction:+.2f}°')
+
+    def afficher_suivi_vitesse(self):
+        if not self.get_parameter('afficher_vitesse').value:
+            return
+        # Capturer des valeurs cohérentes sans bloquer la commande pendant l’écriture.
+        with self.verrou:
+            mesure = self.vitesse_mesuree if self.mesure_recente() else math.nan
+            consigne = None
+            if self.commande_definie:
+                consigne = CONSIGNE_FREIN_M_S if self.freine else self.vitesse
+        if not math.isfinite(mesure):
+            ligne = 'Vitesse mesurée indisponible'
+        elif consigne is None:
+            ligne = f'Mesurée {mesure:+.3f} m/s | Consigne non envoyée'
+        else:
+            ligne = (f'Mesurée {mesure:+.3f} m/s | Consigne {consigne:+.3f} m/s | '
+                     f'Écart {mesure - consigne:+.3f} m/s')
+        # click.getchar() met le terminal en mode brut pendant l'attente de la touche.
+        click.echo(ligne + '\r\n', nl=False)
 
     def remettre_au_neutre(self):
         # Appelé sous le verrou pour qu’aucune consigne de traction ne suive le neutre.
@@ -120,7 +141,7 @@ class CarTeleopNode(Node):
         click.echo('↑/↓ Vitesse   ←/→ Direction   s Stop   r Inverser   q Quitter')
         click.echo('u/i Pas vitesse +/−   j/k Pas direction +/−')
 
-        # L’exécuteur ROS tourne en arrière-plan. Seul le clavier écrit dans le terminal.
+        # L’exécuteur ROS tourne en arrière-plan pendant la lecture du clavier.
         while rclpy.ok():
             touche = click.getchar()
             if not touche or touche == 'q':
@@ -150,14 +171,14 @@ class CarTeleopNode(Node):
 
 def main(args=None):
     if not sys.stdin.isatty():
-        click.echo('Lance car_teleop dans un terminal interactif (ssh -t à distance).', err=True)
+        click.echo('Lance teleop dans un terminal interactif (ssh -t à distance).', err=True)
         return 2
 
     # Laisser le clavier gérer Ctrl+C pour pouvoir publier le neutre avant la fermeture ROS.
     rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
     noeud = None
     try:
-        noeud = CarTeleopNode()
+        noeud = Teleop()
         if not (math.isfinite(noeud.pas_vitesse) and noeud.pas_vitesse >= AJUSTEMENT_VITESSE
                 and math.isfinite(noeud.pas_direction) and noeud.pas_direction >= AJUSTEMENT_DIRECTION):
             click.echo('Pas minimums : 0,05 m/s et 0,5°. Les pas doivent être finis.', err=True)
