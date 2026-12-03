@@ -51,7 +51,7 @@ def distance_lidar(scan, demi_largeur, cap):
 
 
 class EssaiPropulsion(Node):
-    def __init__(self, nom_noeud='essai_propulsion', valeurs_initiales=None, *, utiliser_lidar=True):
+    def __init__(self, nom_noeud='essai_propulsion', valeurs_initiales=None, *, utiliser_lidar=True, activer_csv=True):
         super().__init__(nom_noeud)
         defaults = {
             'vitesse': 0.4,
@@ -67,8 +67,9 @@ class EssaiPropulsion(Node):
             'cap_lidar_deg': 180.0,
             'fraicheur_s': 0.20,
             'topic_scan': '/scan',
-            'csv': '',
         }
+        if activer_csv:
+            defaults['csv'] = ''
         defaults_positifs = {
             nom for nom, valeur in defaults.items()
             if isinstance(valeur, float) and nom not in ('vitesse', 'cap_lidar_deg')
@@ -120,6 +121,9 @@ class EssaiPropulsion(Node):
         self.create_service(Trigger, '~/armer', self.armer)
         self.create_service(Trigger, '~/arreter', self.arreter)
         self.timer = self.create_timer(PERIODE_S, self.cycle, clock=Clock(clock_type=ClockType.STEADY_TIME))
+        self.fichier = self.csv = None
+        if not activer_csv:
+            return
         nom = datetime.now().strftime(f'{nom_noeud}-%Y%m%d-%H%M%S-%f.csv')
         self.chemin = Path(p['csv'] or nom).expanduser().resolve()
         self.fichier = self.chemin.open('x', newline='', encoding='utf-8')
@@ -129,16 +133,9 @@ class EssaiPropulsion(Node):
             'imu_valide', 'accel_x_m_s2', 'yaw_deg', 'batterie_mv', 'age_stm32_s',
             'sonar_m', 'sonar_valide', 'lidar_m', 'age_lidar_s',
             'obstacle_m', 'seuil_m', 'distance_parcourue_m', 'profil_stm32', 'reglages_essai',
-            *self.colonnes_trace(),
         ])
         self.fichier.flush()
         self.get_logger().info(f'En attente d’armement. Trace : {self.chemin}')
-
-    def colonnes_trace(self):
-        return ()
-
-    def valeurs_trace(self):
-        return ()
 
     def profil_recu(self, msg):
         try:
@@ -296,6 +293,8 @@ class EssaiPropulsion(Node):
         self.tracer(now)
 
     def tracer(self, now):
+        if self.csv is None:
+            return
         m = self.mesure
         frais = self.frais(self.reception, now)
         self.csv.writerow([
@@ -305,7 +304,6 @@ class EssaiPropulsion(Node):
             None if self.scan_reception is None else now - self.scan_reception,
             self.obstacle(now) if frais else None, self.seuil() if frais else None,
             self.distance_parcourue, json.dumps(self.profil_essai), json.dumps(self.reglages),
-            *self.valeurs_trace(),
         ])
         self.fichier.flush()
 
@@ -332,7 +330,8 @@ def main(classe_noeud=EssaiPropulsion):
         if noeud is not None:
             if noeud.debut is not None and rclpy.ok():
                 noeud.publier(0.0)
-            noeud.fichier.close()
+            if noeud.fichier is not None:
+                noeud.fichier.close()
             noeud.destroy_node()
         rclpy.try_shutdown()
         for sig, gestionnaire in precedent.items():

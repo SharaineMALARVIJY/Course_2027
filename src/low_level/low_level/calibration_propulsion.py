@@ -29,6 +29,19 @@ PALIER_BASSE_VITESSE_S = 1.0
 FENETRE_ENGAGEMENT_S = 0.20
 PIC_VITESSE_NON_CONFIRME = 'vitesse non confirmée au démarrage'
 UNITE_GAIN = 6  # Millionèmes sur l'UART.
+ANTICIPATION = ('anticipation_max', 'anticipation_facteur')
+BORNES_INTEGRALE = tuple(f'integrale_max_{sens}' for sens in VITESSES)
+PARAMETRES_AUXILIAIRES = (*ANTICIPATION, *BORNES_INTEGRALE)
+PHASES_ETAPE = {
+    'pi': ('reference', 'kp', 'ti'),
+    'auxiliaires': (*ANTICIPATION, 'bornes_integrale'),
+    'validation': ('validation',),
+}
+NOEUD_ETAPE = {
+    'pi': 'calibration_propulsion',
+    'auxiliaires': 'calibration_anticipation',
+    'validation': 'validation_propulsion',
+}
 
 
 def horodatage(msg):
@@ -43,13 +56,14 @@ class Passage:
     kp: float
     ti: float
     repetition: int
+    reglages: tuple[tuple[str, float], ...] = ()
 
     @property
     def consigne(self):
         return self.vitesse if self.sens == 'avant' else -self.vitesse
 
     def gains(self):
-        return {f'kp_{self.sens}': self.kp, f'ti_{self.sens}': self.ti}
+        return {f'kp_{self.sens}': self.kp, f'ti_{self.sens}': self.ti, **dict(self.reglages)}
 
 
 @dataclass(frozen=True)
@@ -86,7 +100,8 @@ def bilan_palier(passage, mesures, borne_i):
 
     duree_stable = stable[-1].temps - stable[0].temps if stable else 0.0
     plateau = [signe * m.vitesse for m in stable] if duree_stable >= PALIER_S else []
-    derniere_seconde = [signe * m.vitesse for m in traction if traction[-1].temps - m.temps <= 1.0]
+    fin_traction = [m for m in traction if traction[-1].temps - m.temps <= 1.0]
+    derniere_seconde = [signe * m.vitesse for m in fin_traction]
     vitesse_max = max((signe * m.vitesse for m in traction), default=0.0)
     depassement = max(0.0, vitesse_max - cible)
     return {
@@ -106,6 +121,13 @@ def bilan_palier(passage, mesures, borne_i):
         'integrale_bornee_fraction': (
             sum(abs(m.integrale) >= max(0.0, borne_i - 0.001) for m in traction) / len(traction)
             if traction else None
+        ),
+        'integrale_pic': max((abs(m.integrale) for m in traction), default=0.0),
+        'integrale_fin': median(abs(m.integrale) for m in fin_traction) if fin_traction else None,
+        'limitation_integrale_fin_fraction': (
+            sum(m.integrale >= max(0.0, borne_i - 0.001) and abs(m.commande) < 0.95
+                and signe * m.vitesse < cible - bande for m in fin_traction) / len(fin_traction)
+            if fin_traction else None
         ),
         'batterie_mv': median([m.tension for m in mesures]) if mesures else None,
         'valide': atteint is not None and bool(plateau) and depassement <= max(0.05, 0.10 * cible),
@@ -128,9 +150,45 @@ def meilleurs_gains(resultats, courant, repetitions):
     return min(notes, key=lambda g: (notes[g], g != courant)) if notes else courant
 
 
+def meilleur_reglage_auxiliaire(resultats, champs, courant, objectifs, repetitions):
+    """Classer les candidats comparables sans sacrifier un palier déjà conforme."""
+    groupes = defaultdict(lambda: defaultdict(list))
+    for passage, bilan in resultats:
+        valeurs = dict(passage.reglages)
+        cle = tuple(valeurs[champ] for champ in champs)
+        groupes[cle][(passage.sens, passage.vitesse)].append(bilan)
+
+    def note(bilans, vitesse):
+        depassement = max(.05, .10 * vitesse)
+        bande = max(.05, .05 * vitesse)
+        return (
+            sum(not b['valide'] for b in bilans),
+            median(max(0.0, b['depassement_m_s'] / depassement - 1.0)
+                   + (abs(b['erreur_derniere_seconde_m_s']) / bande
+                      if b['erreur_derniere_seconde_m_s'] is not None else 10.0)
+                   + max(0.0, 1.0 - b['palier_final_s'] / PALIER_S)
+                   for b in bilans),
+            median(b['t90_depuis_esc_s'] if b['t90_depuis_esc_s'] is not None else math.inf for b in bilans),
+        )
+
+    notes = {}
+    for reglages, paliers in groupes.items():
+        if all(len(paliers[objectif]) >= repetitions for objectif in objectifs):
+            notes[reglages] = {objectif: note(paliers[objectif], objectif[1]) for objectif in objectifs}
+    if courant not in notes:
+        return courant
+    admissibles = {reglages: paliers for reglages, paliers in notes.items()
+                  if all(paliers[obj][0] <= notes[courant][obj][0] for obj in objectifs)}
+    return min(admissibles, key=lambda reglages: (
+        *(sum(note_palier[i] for note_palier in admissibles[reglages].values()) for i in range(3)),
+        reglages != courant,
+    ))
+
+
 class CalibrationPropulsion(EssaiPropulsion):
-    def __init__(self, clavier=None):
-        super().__init__('calibration_propulsion', {
+    def __init__(self, clavier=None, *, etape='pi'):
+        self.etape = etape
+        super().__init__(NOEUD_ETAPE[etape], {
             'profil': 'Sorbonne1',
             'fichier_profil': '',
             'distance_max_m': 4.0,
@@ -139,11 +197,14 @@ class CalibrationPropulsion(EssaiPropulsion):
             'validations': 3,
             'variation_kp': 0.2,
             'variation_ti': 0.2,
+            'repetitions_auxiliaires': 1,
+            'variation_anticipation': 0.2,
             'cap_max_deg': 25.0,
-        }, utiliser_lidar=False)
+        }, utiliser_lidar=False, activer_csv=False)
         p = self.reglages
-        if (p['repetitions'] < 1 or p['validations'] < 1 or not 1 <= p['cap_max_deg'] <= 45
-                or not all(0 < p[nom] <= 0.5 for nom in ('variation_kp', 'variation_ti'))):
+        if (min(p['repetitions'], p['validations'], p['repetitions_auxiliaires']) < 1
+                or not 1 <= p['cap_max_deg'] <= 45
+                or not all(0 < p[nom] <= 0.5 for nom in ('variation_kp', 'variation_ti', 'variation_anticipation'))):
             raise ValueError('Répétitions, variations de gains ou cap_max_deg hors plage')
         nom = p['profil'].lower()
         if not nom or Path(nom).name != nom or nom in ('.', '..'):
@@ -153,7 +214,7 @@ class CalibrationPropulsion(EssaiPropulsion):
         if chemin.name.lower() != f'{nom}.yaml':
             raise ValueError('Le nom du fichier YAML doit correspondre au profil actif')
         self.chemin_profil = chemin.resolve(strict=True)
-        if not os.access(self.chemin_profil.parent, os.W_OK):
+        if etape != 'validation' and not os.access(self.chemin_profil.parent, os.W_OK):
             raise ValueError(f'Répertoire du profil en lecture seule : {self.chemin_profil.parent}')
         self.yaml_profil = lire_yaml(self.chemin_profil)
         self.clavier = clavier
@@ -172,20 +233,20 @@ class CalibrationPropulsion(EssaiPropulsion):
         self.arrets = defaultdict(list)
         self.mesures = []
         self.reception_debug = None
-        self.dernier_debug = None
         self.a_apparier = {}
         self.debug_a_apparier = {}
         self.numero = 0
         self.reference = {}
         self.candidats = {}
-        self.retenus = {}
+        self.auxiliaires_reference = {}
+        self.auxiliaires_candidats = {}
+        self.objectifs_auxiliaires = {}
         self.debug_initial = False
         self.appliquer = self.create_client(SetParametersAtomically, '/bridge_stm32/set_parameters_atomically')
         self.create_subscription(Stm32Debug, '/stm32_debug', self.diagnostic, 10)
-        self.get_logger().info(
-            'Entrée pour démarrer, demander le repositionnement ou reprendre | q pour enregistrer et quitter. '
-            'Préparer une piste rectiligne dégagée. Aucun contrôle d’obstacle.'
-        )
+        quitter = 'quitter' if etape == 'validation' else 'enregistrer et quitter'
+        self.get_logger().info(f'Entrée pour démarrer, demander le repositionnement ou reprendre | q pour {quitter}. '
+                               'Préparer une piste rectiligne dégagée. Aucun contrôle d’obstacle.')
 
     def surveiller_obstacles(self):
         return False
@@ -235,19 +296,36 @@ class CalibrationPropulsion(EssaiPropulsion):
             if parametres[f'vitesse_max_{sens}_m_s'] < max(vitesses):
                 response.message = f'Vitesse maximale du profil insuffisante pour les paliers {sens}'
                 return False
+        if not all(nom in parametres for nom in PARAMETRES_AUXILIAIRES):
+            response.message = 'Le bridge doit exposer l’anticipation et les bornes d’intégrale'
+            return False
         self.profil_essai = self.profil
         self.debug_initial = parametres['telemetrie_debug']
         self.reference = {sens: (parametres[f'kp_{sens}'], parametres[f'ti_{sens}']) for sens in VITESSES}
         self.candidats = self.reference.copy()
-        self.retenus = self.reference.copy()
-        self.journal('CAMPAGNE_PROPULSION', profil=self.profil, reglages=self.reglages,
-                     vitesses_m_s=VITESSES, csv=str(self.chemin))
-        self.preparer_phase('reference')
+        self.auxiliaires_reference = {nom: parametres[nom] for nom in PARAMETRES_AUXILIAIRES}
+        self.auxiliaires_candidats = self.auxiliaires_reference.copy()
+        self.journal('CAMPAGNE_PROPULSION', etape=self.etape, profil=self.profil, reglages=self.reglages,
+                     vitesses_m_s=VITESSES)
+        self.preparer_phase(PHASES_ETAPE[self.etape][0])
         return True
+
+
+    @staticmethod
+    def parametres_profil(gains, auxiliaires):
+        return {
+            **{f'{champ}_{sens}': valeur for sens, (kp, ti) in gains.items()
+               for champ, valeur in (('kp', kp), ('ti', ti))},
+            **auxiliaires,
+        }
+
 
     def preparer_phase(self, phase):
         """Programmer les comparaisons par sens et les répétitions par candidat."""
         self.phase = phase
+        if phase in (*ANTICIPATION, 'bornes_integrale'):
+            self.preparer_phase_auxiliaire()
+            return
         references_reprises = 0
         for sens, vitesses in VITESSES.items():
             kp, ti = self.candidats[sens]
@@ -271,9 +349,9 @@ class CalibrationPropulsion(EssaiPropulsion):
             for vitesse in cibles:
                 for repetition in range(1, repetitions + 1):
                     for kp, ti in variantes:
-                        passage = Passage(sens, vitesse, kp, ti, repetition)
+                        passage = self.construire_passage(sens, vitesse, repetition, kp=kp, ti=ti)
                         # Réutiliser la référence de cette campagne si ses gains et sa consigne coïncident.
-                        reference = next((bilan for mesure, bilan in self.resultats['reference']
+                        reference = next((bilan for mesure, bilan in self.resultats.get('reference', ())
                                           if mesure == passage and bilan['echantillons_traction'] > 0), None)
                         if phase in ('kp', 'ti') and reference is not None:
                             self.resultats[phase].append((passage, reference))
@@ -283,31 +361,139 @@ class CalibrationPropulsion(EssaiPropulsion):
         self.journal('PHASE_PROPULSION', phase=self.phase, passages=len(self.file),
                      references_reprises=references_reprises)
 
+    def construire_passage(self, sens, vitesse, repetition, kp=None, ti=None, modifications=None):
+        kp_actuel, ti_actuel = self.candidats[sens]
+        auxiliaires = dict(self.auxiliaires_candidats, **(modifications or {}))
+        reglages = tuple((nom, auxiliaires[nom]) for nom in (*ANTICIPATION, f'integrale_max_{sens}'))
+        return Passage(sens, vitesse, kp_actuel if kp is None else kp,
+                       ti_actuel if ti is None else ti, repetition, reglages)
+
+    def variantes_anticipation(self, objectifs):
+        actuel = tuple(self.auxiliaires_candidats[nom] for nom in ANTICIPATION)
+        plafond, facteur = actuel
+        variation = self.reglages['variation_anticipation']
+        if self.phase == 'anticipation_max':
+            plafonds = (plafond * (1 - variation), plafond * (1 + variation)) if plafond else (.02, .04)
+            variantes = [(min(1.0, p), facteur or .16) for p in plafonds]
+        else:
+            variantes = [(plafond, min(99.999999, facteur * multiplicateur))
+                         for multiplicateur in (1 - variation, 1 + variation)]
+            # Déplacer le point de saturation entre les deux paliers si les
+            # variations autour du facteur actuel sont masquées par le plafond.
+            if plafond:
+                variantes.append((plafond, plafond / .45))
+        effets = set()
+        reglages = []
+        for paire in [actuel, *variantes]:
+            p, f = tuple(round(v, UNITE_GAIN) for v in paire)
+            effet = tuple(round(min(p, f * vitesse), 3) for _, vitesse in objectifs)
+            if effet not in effets:
+                effets.add(effet)
+                reglages.append(dict(zip(ANTICIPATION, (p, f))))
+        return reglages
+
+    def variantes_integrale(self, sens):
+        nom = f'integrale_max_{sens}'
+        borne = self.auxiliaires_candidats[nom]
+        observations = []
+        for bilans in self.resultats.values():
+            for passage, bilan in bilans:
+                if (passage.sens == sens and passage.gains() == self.construire_passage(sens, passage.vitesse, 1).gains()
+                        and bilan['echantillons_traction'] > 0):
+                    observations.append((passage, bilan))
+        variantes = [borne]
+        limitation = any((b['limitation_integrale_fin_fraction'] or 0) >= .2 for _, b in observations)
+        if limitation and borne < 1:
+            variantes.append(min(1.0, max(.02, borne * 1.25)))
+        # Tester une borne réduite seulement si une pointe d'intégrale
+        # accompagne le dépassement. Préserver la contribution de régime établi.
+        fin = max((b['integrale_fin'] or 0 for _, b in observations), default=0.0)
+        pics = [b['integrale_pic'] for p, b in observations if b['depassement_m_s'] > max(.05, .1 * p.vitesse)]
+        if pics:
+            pic = max(pics)
+            reduite = max(fin * 1.10, pic * .85)
+            if .005 <= reduite < min(pic, borne) - .001:
+                variantes.append(reduite)
+        self.journal('DIAGNOSTIC_INTEGRALE', sens=sens, borne=borne, essais_exploitables=len(observations),
+                     limitation_avec_marge_esc=limitation, pic_en_depassement=max(pics, default=None),
+                     integrale_fin_max=fin, bornes_a_comparer=variantes)
+        return [{nom: round(valeur, UNITE_GAIN)} for valeur in variantes]
+
+    def preparer_phase_auxiliaire(self):
+        self.objectifs_auxiliaires = {}
+        reprises = 0
+        if self.phase in ANTICIPATION:
+            # Le plafond se voit surtout au palier intermédiaire, le facteur au
+            # démarrage lent. Comparer les deux sens avant de changer un réglage commun.
+            indices = (1,) if self.phase == 'anticipation_max' else (0, 1)
+            objectifs = [(sens, vitesses[i]) for sens, vitesses in VITESSES.items() for i in indices]
+            variantes = self.variantes_anticipation(objectifs)
+            groupes = [(ANTICIPATION, objectifs, variantes)]
+        else:
+            groupes = [
+                ((f'integrale_max_{sens}',), [(sens, vitesses[1]), (sens, vitesses[-1])],
+                 self.variantes_integrale(sens)) for sens, vitesses in VITESSES.items()
+            ]
+        bilans_precedents = [(passage, bilan) for phase, bilans in self.resultats.items()
+                            if phase != self.phase for passage, bilan in bilans]
+        for champs, objectifs, variantes in groupes:
+            self.journal('CANDIDATS_AUXILIAIRES', phase=self.phase, paliers=objectifs, variantes=variantes)
+            if len(variantes) < 2:
+                continue
+            self.objectifs_auxiliaires[champs] = objectifs
+            for repetition in range(1, self.reglages['repetitions_auxiliaires'] + 1):
+                for variante in variantes:
+                    for sens, vitesse in objectifs:
+                        passage = self.construire_passage(sens, vitesse, repetition, modifications=variante)
+                        bilan = next((b for p, b in bilans_precedents
+                                      if p == passage and b['echantillons_traction'] > 0), None)
+                        if bilan is None:
+                            self.file.append(passage)
+                        else:
+                            self.resultats[self.phase].append((passage, bilan))
+                            reprises += 1
+        self.journal('PHASE_PROPULSION', phase=self.phase, passages=len(self.file), references_reprises=reprises)
+
     def finir_phase(self):
         if self.phase in ('kp', 'ti'):
             for sens in VITESSES:
                 mesures = [(p, b) for p, b in self.resultats[self.phase] if p.sens == sens]
                 self.candidats[sens] = meilleurs_gains(mesures, self.candidats[sens], self.reglages['repetitions'])
             self.journal('GAINS_CANDIDATS', phase=self.phase, gains=self.candidats)
+        if self.phase in (*ANTICIPATION, 'bornes_integrale'):
+            for champs, objectifs in self.objectifs_auxiliaires.items():
+                sens = {direction for direction, _ in objectifs}
+                bilans = [(p, b) for p, b in self.resultats[self.phase] if p.sens in sens]
+                courant = tuple(self.auxiliaires_candidats[nom] for nom in champs)
+                valeurs = meilleur_reglage_auxiliaire(
+                    bilans, champs, courant, objectifs, self.reglages['repetitions_auxiliaires']
+                )
+                self.auxiliaires_candidats.update(zip(champs, valeurs))
+            self.journal('REGLAGES_CANDIDATS', phase=self.phase, reglages=self.auxiliaires_candidats)
         if self.phase == 'validation':
-            for sens, vitesses in VITESSES.items():
-                valides = {
-                    vitesse for vitesse in vitesses
-                    if sum(p.sens == sens and p.vitesse == vitesse and b['valide']
-                           for p, b in self.resultats['validation']) == self.reglages['validations']
-                }
-                reference = {p.vitesse for p, b in self.resultats['reference'] if p.sens == sens and b['valide']}
-                # Exiger un palier bas et un intermédiaire validés, et conserver les réussites de référence.
-                if ({vitesses[0], vitesses[1]} | reference) <= valides:
-                    self.retenus[sens] = self.candidats[sens]
-                self.journal('VALIDATION_PROPULSION', sens=sens, consignes_validees=sorted(valides),
-                             consignes_non_validees=sorted(set(vitesses) - valides),
-                             gains_retenus=self.retenus[sens])
-            self.en_cours = False
-            self.terminee = True
-            self.get_logger().info('Campagne terminée. Appuyer sur q pour appliquer et enregistrer les gains retenus.')
+            self.finir_validation()
         else:
-            self.preparer_phase({'reference': 'kp', 'kp': 'ti', 'ti': 'validation'}[self.phase])
+            phases = PHASES_ETAPE[self.etape]
+            if self.phase == phases[-1]:
+                self.en_cours = False
+                self.terminee = True
+                self.get_logger().info('Étape terminée. Appuyer sur q pour enregistrer les réglages dans le profil.')
+            else:
+                self.preparer_phase(phases[phases.index(self.phase) + 1])
+
+    def finir_validation(self):
+        for sens, vitesses in VITESSES.items():
+            valides = {
+                vitesse for vitesse in vitesses
+                if sum(p.sens == sens and p.vitesse == vitesse and b['valide']
+                       for p, b in self.resultats['validation']) == self.reglages['validations']
+            }
+            self.journal('VALIDATION_PROPULSION', sens=sens, consignes_validees=sorted(valides),
+                         consignes_non_validees=sorted(set(vitesses) - valides),
+                         reglages=self.construire_passage(sens, vitesses[0], 1).gains())
+        self.en_cours = False
+        self.terminee = True
+        self.get_logger().info('Validation terminée. Appuyer sur q pour quitter.')
 
     def reserve_arret(self, vitesse, sens):
         p = self.reglages
@@ -461,7 +647,6 @@ class CalibrationPropulsion(EssaiPropulsion):
 
     def diagnostic(self, msg):
         self.reception_debug = time.monotonic()
-        self.dernier_debug = msg
         if self.etat == 'palier':
             cle = horodatage(msg)
             self.debug_a_apparier[cle] = msg
@@ -625,20 +810,25 @@ class CalibrationPropulsion(EssaiPropulsion):
         if self.action == 'pause':
             self.mettre_en_pause()
         elif self.action == 'quitter' and self.reference:
-            # Le YAML est écrit après confirmation du profil complet, diagnostic remis à son état initial.
             self.action = 'sauvegarde'
-            gains = {f'{gain}_{sens}': valeur for sens, (kp, ti) in self.retenus.items()
-                     for gain, valeur in (('kp', kp), ('ti', ti))}
-            self.gains_a_ecrire = gains
-            self.demander_profil(dict(gains, telemetrie_debug=self.debug_initial), now)
+            reference = self.parametres_profil(self.reference, self.auxiliaires_reference)
+            self.gains_a_ecrire = {}
+            if self.terminee and self.etape != 'validation':
+                self.gains_a_ecrire = (self.parametres_profil(self.candidats, {}) if self.etape == 'pi'
+                                      else self.auxiliaires_candidats)
+            demande = {**reference, **self.gains_a_ecrire, 'telemetrie_debug': self.debug_initial}
+            self.demander_profil(demande, now)
         elif self.action == 'sauvegarde':
             try:
-                ecrire_offsets(self.chemin_profil, self.yaml_profil, self.gains_a_ecrire)
+                if self.gains_a_ecrire:
+                    ecrire_offsets(self.chemin_profil, self.yaml_profil, self.gains_a_ecrire)
+                    self.journal('ENREGISTREMENT_PROPULSION', etape=self.etape,
+                                 fichier=str(self.chemin_profil), reglages=self.gains_a_ecrire)
+                elif not self.terminee:
+                    self.get_logger().info('Étape incomplète. Profil de référence rétabli, aucun réglage enregistré.')
             except (OSError, ValueError, yaml.YAMLError) as exc:
                 self.echec(f'Enregistrement des gains impossible : {exc}')
                 return
-            self.journal('ENREGISTREMENT_PROPULSION', fichier=str(self.chemin_profil), gains=self.gains_a_ecrire,
-                         validation_complete=self.terminee)
             self.etat = 'termine'
         else:
             self.get_logger().info('Aucun nouveau gain enregistré.')
@@ -676,24 +866,13 @@ class CalibrationPropulsion(EssaiPropulsion):
                 self.lancer_arret(raison, now)
             else:
                 self.publier(self.vitesse)
-                self.tracer(now)
         elif self.etat == 'arret':
             self.suivre_arret(now)
-            self.tracer(now)
             if self.etat == 'termine':
                 self.finir_passage(now)
             elif self.etat == 'arret_non_confirme':
                 self.echec('Immobilité non confirmée après arrêt')
 
-    def colonnes_trace(self):
-        return ('passage', 'phase', 'x_m', 'stamp_stm32_ns', 'stamp_debug_ns',
-                'etat_esc', 'commande', 'integrale')
-
-    def valeurs_trace(self):
-        debug = self.dernier_debug
-        return (self.numero, self.phase, self.x, horodatage(self.mesure),
-                horodatage(debug) if debug else None, debug.etat_esc if debug else None,
-                debug.commande if debug else None, debug.integrale if debug else None)
 
 
 if __name__ == '__main__':

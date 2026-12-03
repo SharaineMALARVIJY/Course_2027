@@ -8,8 +8,9 @@ aucun autre nœud (téléopération comprise) ne doit publier sur `/cmd_ackerman
 
 Calibrer les offsets de direction avant les gains de propulsion.
 Voir [la calibration de la direction](../low_level/README.md#calibrer-la-direction).
-Pour comparer et régler automatiquement les gains avant et arrière sur
-plusieurs paliers, voir [`calibration_propulsion.py`](../low_level/README.md#calibration-de-lasservissement-en-vitesse).
+Pour régler les gains avant et arrière, l’anticipation et les bornes
+d’intégrale sur plusieurs paliers, voir les
+[trois étapes de calibration](../low_level/README.md#calibration-de-lasservissement-en-vitesse).
 
 ## Lancer un passage
 

@@ -301,7 +301,6 @@ class CalibrationDirection2(CalibrationDirection):
             self.lancer_arret(raison, now)
         else:
             self.publier(self.vitesse)
-            self.tracer(now)
 
     def fin_passage(self):
         if self.annule:
@@ -339,13 +338,6 @@ class CalibrationDirection2(CalibrationDirection):
             f'écart latéral {self.y:+.2f} m{suite}\n'
             f'   Meilleurs    AV {avant} | AR {arriere}'
         )
-
-    def colonnes_trace(self):
-        return (*super().colonnes_trace(), 'x_m', 'y_m', 'cap_depuis_depart_deg')
-
-    def valeurs_trace(self):
-        return (*super().valeurs_trace(), self.x, self.y, math.degrees(self.cap))
-
 
 def lancer():
     lancer_interactif(CalibrationDirection2)

@@ -43,7 +43,11 @@ def yaml_avec_offset(texte, champ, offset):
     if valeur is not None:
         if not isinstance(valeur, ScalarNode) or valeur.tag not in ('tag:yaml.org,2002:int', 'tag:yaml.org,2002:float'):
             raise ValueError(f'{champ} doit être un nombre dans le YAML')
-        return texte[:valeur.start_mark.index] + str(offset) + texte[valeur.end_mark.index:]
+        debut, fin = valeur.start_mark.index, valeur.end_mark.index
+        actuel = yaml.safe_load(texte[debut:fin])
+        if type(actuel) is type(offset) and actuel == offset:
+            return texte
+        return texte[:debut] + str(offset) + texte[fin:]
     if parametres.flow_style:
         index = parametres.end_mark.index - 1
         separateur = ', ' if parametres.value and not texte[:index].rstrip().endswith(',') else ''
@@ -98,7 +102,7 @@ class CalibrationDirection(EssaiPropulsion):
             'duree_max_s': 12.0,
         }
         defaults.update(valeurs_initiales or {})
-        super().__init__(nom_noeud, defaults)
+        super().__init__(nom_noeud, defaults, activer_csv=False)
         p = self.reglages
         if p['sens'] not in ('avant', 'arriere', 'deux'):
             raise ValueError('sens doit valoir avant, arriere ou deux')
@@ -293,7 +297,6 @@ class CalibrationDirection(EssaiPropulsion):
         self.immobile_depuis = None
         self.etat = 'palier'
         self.publier(self.vitesse)
-        self.tracer(now)
 
     def interrompre(self, raison):
         self.annule = True
@@ -326,10 +329,8 @@ class CalibrationDirection(EssaiPropulsion):
                 self.lancer_arret(raison, now)
             else:
                 self.publier(self.vitesse)
-                self.tracer(now)
         elif self.etat == 'arret':
             self.suivre_arret(now)
-            self.tracer(now)
             if self.etat == 'termine':
                 self.fin_passage()
 
@@ -378,16 +379,6 @@ class CalibrationDirection(EssaiPropulsion):
             self.get_logger().error(f'Offsets vérifiés et actifs, échec de l’enregistrement YAML : {exc}')
             return
         self.get_logger().info(f'Calibration enregistrée dans {self.chemin_profil} : {offsets}')
-
-    def colonnes_trace(self):
-        return ('sens', 'phase', 'offset_deg', 'gyro_rad_s', 'biais_rad_s', 'rotation_deg', 'distance_mesuree_m')
-
-    def valeurs_trace(self):
-        return (
-            self.sens, self.phase, self.offset, self.mesure.yaw_rate_rad_s, self.biais_gyro,
-            math.degrees(self.rotation_rad), self.distance_mesuree,
-        )
-
 
 if __name__ == '__main__':
     main(CalibrationDirection)

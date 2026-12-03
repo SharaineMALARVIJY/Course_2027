@@ -397,9 +397,8 @@ ros2 service call /calibration_direction/arreter std_srvs/srv/Trigger '{}'
   mouvement et exige au moins 35 cm de mesures pour calculer le score.
   `vitesse` est une magnitude de 0,4 à 0,6 m/s.
 
-Le CSV contient l'offset testé, le biais, la rotation intégrée, la
-distance utilisée et les données de télémétrie de chaque passage. Le
-signe du mouvement peut provenir du repli ESC. La confirmation
+Le terminal présente le résultat des passages. Le signe du mouvement
+peut provenir du repli ESC. La confirmation
 d'immobilité reste requise avant d'appliquer un offset et de mesurer le
 biais. Une perte de l'IMU, un obstacle ou une mesure indisponible
 interrompt le passage.
@@ -455,8 +454,8 @@ le même cran à deux consignes très proches.
 
 Le nœud affiche un résumé par passage avec l'offset, la rotation en
 °/m, l'écart latéral estimé et les meilleures valeurs des deux sens.
-Le CSV garde aussi la position et le cap. Après les comparaisons et
-les vérifications, la voiture reste à l'arrêt jusqu'à **q**.
+Après les comparaisons et les vérifications, la voiture reste à l'arrêt
+jusqu'à **q**.
 
 Par défaut, ce mode utilise la zone déclarée par l'opérateur sans arrêt
 sur lidar ou sonar. `detection_obstacles:=true` réactive les arrêts
@@ -466,12 +465,21 @@ sur perte de la télémétrie ou de l'IMU restent actifs.
 
 ### Calibration de l’asservissement en vitesse
 
-Sur une piste rectiligne dégagée, démarrer le bridge puis lancer le
-nœud dans un terminal interactif. Au départ, orienter la voiture le
-long de la piste, avec la distance indiquée libre devant elle.
+Sur une piste rectiligne dégagée, démarrer le bridge puis lancer
+l’étape voulue dans un terminal interactif. Au départ, orienter la
+voiture le long de la piste, avec la distance indiquée libre devant elle.
 
 ```sh
+# Étape 1, facultative si le PI du profil actif sert de référence.
 ros2 run low_level calibration_propulsion.py --ros-args \
+  -p profil:=Sorbonne1 -p distance_max_m:=4.0
+
+# Étape 2, anticipation et bornes d’intégrale.
+ros2 run low_level calibration_anticipation.py --ros-args \
+  -p profil:=Sorbonne1 -p distance_max_m:=4.0
+
+# Étape 3, contrôle du profil candidat à réglages fixes.
+ros2 run low_level validation_propulsion.py --ros-args \
   -p profil:=Sorbonne1 -p distance_max_m:=4.0
 ```
 
@@ -482,21 +490,43 @@ ros2 run low_level calibration_propulsion.py --ros-args \
   **Entrée**. Le premier mouvement est en avant. Si seuls des essais
   arrière restent à faire, le nœud fait d’abord un trajet de
   repositionnement en avant, exclu des mesures de calibration.
-- **q** arrête le passage en cours, applique les gains retenus et les
-  enregistre après acquittement dans le profil YAML. Avant la fin de la
-  validation, les gains de référence sont conservés. Une installation
-  `--symlink-install` permet de viser le YAML source. Sinon, indiquer son
-  chemin avec `fichier_profil`.
+- **q** arrête le passage en cours. Après une étape 1 ou 2 terminée, il
+  applique les réglages retenus au STM32 et les écrit directement dans
+  le YAML après acquittement. Une étape incomplète rétablit les réglages
+  présents au démarrage. À l’étape 3, **q** quitte après la remise du
+  diagnostic à son état initial.
 
-La campagne mesure d’abord la référence sur **+0,3, +0,9, +1,5, +2,1 m/s**
-et **−0,3, −0,6, −0,9, −1,2 m/s**. Elle compare ensuite les candidats Kp
-sur +0,9 et −0,6 m/s en gardant Kp/Ti constant, puis les candidats Ti
-sur ±0,3 m/s avec Kp fixe. `repetitions` vaut 2 pour les comparaisons,
-`validations` vaut 3 pour le contrôle final et les variations initiales
-sont de ±20 %. Le nœud applique les candidats à l’arrêt et active le
-diagnostic du STM32 pour la campagne. Lancer une seule source de commande
-sur `/cmd_ackermann` pendant l’essai. Arrêter la téléopération et les
-autres nœuds de conduite avant de démarrer la calibration.
+**Pour sauter le PI, démarrer directement l’étape 2.** Chaque étape
+part du profil actif. Noter les valeurs initiales avant de remplacer
+les réglages dans le YAML pour pouvoir les remettre si la validation
+échoue. Une installation `--symlink-install` permet de viser le YAML
+source. Sinon, indiquer son chemin avec `fichier_profil`.
+
+Les trois étapes ont des objectifs distincts :
+
+1. **Référence et PI.** Mesurer les huit consignes (**+0,3, +0,9, +1,5,
+   +2,1 m/s** et **−0,3, −0,6, −0,9, −1,2 m/s**). Comparer Kp sur +0,9
+   et −0,6 m/s en gardant Kp/Ti constant, puis Ti sur ±0,3 m/s à Kp fixe.
+2. **Anticipation et intégrale.** Comparer le plafond d’anticipation
+   aux paliers intermédiaires, puis le facteur aux paliers bas et
+   intermédiaires. Le nœud élimine les candidats que le plafond rend
+   équivalents et peut déplacer le début de la saturation vers 0,45 m/s
+   pour mesurer l’effet du facteur à basse vitesse. Il examine ensuite
+   les bornes d’intégrale de chaque sens. Une borne supérieure est
+   essayée si elle limite le suivi avec de la marge à l’ESC. Une borne
+   réduite est essayée si une pointe d’intégrale accompagne un
+   dépassement et qu’il reste de la marge en régime établi.
+3. **Validation.** Rejouer trois fois chaque consigne avec le profil
+   actif. Le terminal indique les consignes validées dans chaque sens.
+   Une nouvelle borne d’intégrale se vérifie notamment au palier le
+   plus rapide du sens concerné.
+
+`repetitions` vaut 2 pour le PI, `repetitions_auxiliaires` vaut 1 pour
+la comparaison préliminaire de l’anticipation et des bornes, et
+`validations` vaut 3 pour le contrôle final. Les variations initiales
+du PI et de l’anticipation sont de ±20 %. Le nœud applique les
+candidats à l’arrêt et active le diagnostic du STM32. Arrêter la
+téléopération et les autres sources de `/cmd_ackermann` avant l’essai.
 
 Si un passage de référence de la campagne a déjà utilisé la même
 consigne et les mêmes gains, ses mesures comptent comme une des
@@ -523,14 +553,15 @@ campagne.
 Pour analyser un essai à partir du terminal, transmettre les lignes
 `CAMPAGNE_PROPULSION`, `PASSAGE_PROPULSION`,
 `DISTANCE_INSUFFISANTE_PROPULSION`, `PAUSE_PROPULSION`,
-`TRANSIT_PROPULSION`, `VALIDATION_PROPULSION` et
+`TRANSIT_PROPULSION`, `CANDIDATS_AUXILIAIRES`, `DIAGNOSTIC_INTEGRALE`,
+`REGLAGES_CANDIDATS`, `VALIDATION_PROPULSION` et
 `ENREGISTREMENT_PROPULSION`. Inclure aussi `ECHEC_PROPULSION` si la
 campagne échoue. Les données comprennent les gains, le temps et
 la distance pour atteindre 90 % de la consigne, l’erreur de suivi, le
 dépassement, la distance d’arrêt et la tension batterie. Chaque point de
 `trace` contient le temps, la distance, la vitesse, l’état ESC, la
-commande et l’intégrale. Le CSV annoncé au démarrage conserve les
-mesures détaillées.
+commande et l’intégrale. Les outils de calibration affichent les
+résultats dans le terminal.
 
 ### Récupération du bus I²C
 
