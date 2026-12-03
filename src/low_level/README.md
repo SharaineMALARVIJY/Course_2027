@@ -235,6 +235,19 @@ un délai de watchdog non négatif, puis vérifie la condition d’arrêt.
 Une trame de profil est refusée si elle attend 700 ms ou plus dans la file
 de réception du STM32.
 
+Lors d’un arrêt normal (Ctrl+C, SIGTERM ou arrêt du lancement ROS), le
+bridge cesse de relayer les commandes ROS et envoie une consigne de vitesse
+nulle. Il attend une mesure fraîche confirmant l’immobilité avant d’envoyer
+[`default_stm32`](config/default_stm32.yaml), le profil de démarrage
+embarqué affiché `--CoVAPSy 2026--`. Le STM32 vérifie aussi que l’ESC
+est au neutre. Le bridge dispose de trois secondes pour confirmer
+l’immobilité et obtenir l’acquittement, avec au plus une seconde par envoi
+du profil. Il journalise le résultat puis ferme le port série.
+
+Après un arrêt forcé (SIGKILL, coupure du bridge ou perte USB), le watchdog
+du profil actif sur le STM32 assure la mise au neutre tant que le STM32
+reste alimenté.
+
 | Paramètre ROS | Valeur Sorbonne1 | Valeurs acceptées par le bridge |
 | --- | --- | --- |
 | `nom_affiche` | `-Sorbonne1 2027-` | 1 à 16 caractères ASCII imprimables, virgule exclue |

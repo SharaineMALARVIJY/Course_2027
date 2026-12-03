@@ -14,6 +14,7 @@ from rclpy.signals import SignalHandlerOptions
 import serial as s
 import select
 import signal
+import sys
 import time
 import math
 import re # pour la lecture
@@ -33,6 +34,8 @@ PUBLICATION_HZ_MAX = 40
 ATTENTE_TRAME_S = 0.004
 PROFIL_ATTENTE_S = 1.0
 PROFIL_DEMARRAGE_S = 5.0
+PROFIL_ARRET_S = 3.0
+NOM_PROFIL_ARRET = 'default_stm32'
 ECHELLE_PROFIL = 1_000_000
 # Le récepteur accepte jusqu'à huit chiffres décimaux par champ numérique.
 PROFIL_MAX_TRANSMISSIBLE = 99_999_999 / ECHELLE_PROFIL
@@ -76,13 +79,31 @@ REPONSES_PROFIL = {
     b'expire': 'Profil STM32 refusé, trame expirée',
 }
 
-port_serie = s.Serial(port='/dev/ttyACM0', baudrate=115200, bytesize=8, parity='N',
-                      stopbits=1, timeout=0, write_timeout=0.05,
-                      xonxoff=False, rtscts=False, dsrdtr=False)
+
+def charger_profil(nom_profil):
+    if not nom_profil or Path(nom_profil).name != nom_profil:
+        raise ValueError(f"Nom de profil invalide : {nom_profil!r}")
+    fichier = Path(get_package_share_directory('low_level')) / 'config' / f'{nom_profil.lower()}.yaml'
+    if not fichier.is_file():
+        raise FileNotFoundError(f"Profil {nom_profil!r} introuvable : {fichier}")
+
+    parametres = parameter_dict_from_yaml_file(str(fichier), target_nodes=['bridge_stm32'])
+    profil = {}
+    for nom, defaut in PROFIL_DEFAUT.items():
+        champ = parametres.get(nom)
+        # Un ancien YAML peut encore définir un offset commun aux deux sens.
+        if champ is None and nom in OFFSETS_DIRECTION:
+            champ = parametres.get('direction_offset_deg')
+        profil[nom] = Parameter.from_parameter_msg(champ).value if champ is not None else defaut
+    return profil
+
 
 class NoeudCommande(Node):
-    def __init__(self):
+    def __init__(self, port_serie):
         super().__init__('bridge_stm32')
+        self._port_serie = port_serie
+        self._arret = False
+        self._immobile = False
         # écriture
         # Un fragment peut subsister si le bridge précédent s’est arrêté pendant une écriture.
         self._resynchroniser_ecriture = True
@@ -99,19 +120,11 @@ class NoeudCommande(Node):
         nom_profil = self.declare_parameter(
             'profil', 'Sorbonne1', ParameterDescriptor(read_only=True)
         ).value
-        if not nom_profil or Path(nom_profil).name != nom_profil:
-            raise SystemExit(f"Nom de profil invalide : {nom_profil!r}")
-        fichier = Path(get_package_share_directory('low_level')) / 'config' / f'{nom_profil.lower()}.yaml'
-        if not fichier.is_file():
-            raise SystemExit(f"Profil {nom_profil!r} introuvable : {fichier}")
-
-        parametres = parameter_dict_from_yaml_file(str(fichier), target_nodes=['bridge_stm32'])
-        for nom, defaut in PROFIL_DEFAUT.items():
-            champ = parametres.get(nom)
-            # Un ancien YAML peut encore définir un offset commun aux deux sens.
-            if champ is None and nom in OFFSETS_DIRECTION:
-                champ = parametres.get('direction_offset_deg')
-            valeur = Parameter.from_parameter_msg(champ).value if champ is not None else defaut
+        try:
+            profil = charger_profil(nom_profil)
+        except (ValueError, FileNotFoundError) as exc:
+            raise SystemExit(str(exc)) from exc
+        for nom, valeur in profil.items():
             descripteur = ParameterDescriptor(dynamic_typing=nom in OFFSETS_DIRECTION)
             self.declare_parameter(nom, valeur, descripteur)
         self.publisher_profil = self.create_publisher(
@@ -149,7 +162,7 @@ class NoeudCommande(Node):
             # Invalider un éventuel fragment avant d'envoyer la nouvelle trame.
             trame = b'!\r' + trame
         try:
-            self._resynchroniser_ecriture = port_serie.write(trame) != len(trame)
+            self._resynchroniser_ecriture = self._port_serie.write(trame) != len(trame)
         except (s.SerialException, OSError) as exc:
             self._resynchroniser_ecriture = True
             return f"Erreur d’écriture série : {exc}"
@@ -214,7 +227,8 @@ class NoeudCommande(Node):
             f'{round(vitesse_max_avant * 1000)},{round(vitesse_max_arriere * 1000)}{offsets_fins}\r'
         ).encode('ascii')
         # Le résultat de la transmission est incertain jusqu'à l'accusé du STM32.
-        self.publisher_profil.publish(String(data='null'))
+        if not self._arret:
+            self.publisher_profil.publish(String(data='null'))
         erreur = self._ecrire_trame(trame)
         if erreur:
             self.get_logger().info(f"Profil STM32 non envoyé, {erreur}")
@@ -272,6 +286,8 @@ class NoeudCommande(Node):
         if match and self._profil_en_attente is not None and int(match[1]) == self._profil_id:
             self._profil_resultat = match[2]
             self._profil_en_attente = None
+            if self._arret:
+                return
             if self._profil_resultat == b'ok':
                 self.publisher_profil.publish(String(data=json.dumps({
                     'id': self._profil_id,
@@ -289,7 +305,7 @@ class NoeudCommande(Node):
             try:
                 while self._derniere_mesure is None:
                     restant = fin - time.monotonic()
-                    if restant <= 0 or not select.select([port_serie], [], [], restant)[0]:
+                    if restant <= 0 or not select.select([self._port_serie], [], [], restant)[0]:
                         break
                     self._lire_port_serie()
             except OSError as exc:
@@ -317,8 +333,10 @@ class NoeudCommande(Node):
     def _lire_port_serie(self):
         """Conserver les fragments et distribuer les lignes CRLF une fois complètes."""
         try:
-            donnees = port_serie.read(min(port_serie.in_waiting, LECTURE_MAX_OCTETS))
+            donnees = self._port_serie.read(min(self._port_serie.in_waiting, LECTURE_MAX_OCTETS))
         except (s.SerialException, OSError) as exc:
+            if self._arret:
+                raise
             self.get_logger().error(f"Erreur de lecture série : {exc}")
             return
 
@@ -349,6 +367,9 @@ class NoeudCommande(Node):
 
         if not (0 <= mesures['battery_mv'] <= 0xFFFFFFFF
                 and all(mesures[champ] in (0, 1) for champ in ('imu_valid', 'range_valid', 'speed_sign_confirmed'))):
+            return
+        if self._arret:
+            self._immobile = mesures['speed_mm_s'] == 0 and mesures['speed_sign_confirmed'] == 1
             return
         # Une trame complète valide le dialogue UART même si son bloc IMU est invalide.
         self._telemetrie_recue = True
@@ -385,6 +406,46 @@ class NoeudCommande(Node):
         self.publisher_stm32.publish(msg)
 
 
+    def _restaurer_default_stm32(self):
+        """Effectuer la transaction UART une fois le traitement des callbacks ROS terminé."""
+        self._arret = True
+        self._profil_en_attente = None
+        self._ligne_rx.clear()
+        self._ligne_rx_trop_longue = False
+        self._port_serie.reset_input_buffer()
+        erreur = self._ecrire_trame(b'v04000d090\r')
+        if erreur:
+            return erreur
+
+        try:
+            profil = charger_profil(NOM_PROFIL_ARRET)
+        except Exception as exc:
+            return f"chargement du profil impossible : {exc}"
+
+        fin = time.monotonic() + PROFIL_ARRET_S
+        while time.monotonic() < fin:
+            self._lire_port_serie()
+            if self._immobile:
+                if not self._envoyer_profil(profil):
+                    return "envoi du profil impossible"
+                fin_acquittement = min(fin, self._profil_en_attente)
+                while time.monotonic() < fin_acquittement:
+                    self._lire_port_serie()
+                    if self._profil_resultat is not None:
+                        break
+                    time.sleep(0.01)
+                self._profil_en_attente = None
+                if self._profil_resultat == b'ok':
+                    return None
+                if self._profil_resultat != b'mouvement':
+                    return (REPONSES_PROFIL[self._profil_resultat] if self._profil_resultat
+                            else "aucun acquittement du STM32")
+                # Attendre une nouvelle mesure si l’ESC était encore hors neutre.
+                self._immobile = False
+            time.sleep(0.01)
+        return "immobilité et sortie ESC au neutre non confirmées dans le délai"
+
+
 def main(args=None):
     arret_demande = False
 
@@ -392,23 +453,47 @@ def main(args=None):
         nonlocal arret_demande
         arret_demande = True
 
-    gestionnaire_precedent = signal.signal(signal.SIGTERM, demander_arret)
+    gestionnaires = {sig: signal.signal(sig, demander_arret)
+                     for sig in (signal.SIGINT, signal.SIGTERM)}
     noeud = None
+    port_serie = None
+    arret_normal = False
     try:
         # Laisser le contexte ROS actif jusqu’à la fin du nettoyage.
         rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
-        noeud = NoeudCommande()
+        try:
+            port_serie = s.Serial(port='/dev/ttyACM0', baudrate=115200, timeout=0, write_timeout=0.05)
+        except (s.SerialException, OSError) as exc:
+            raise SystemExit(f"Port STM32 indisponible : {exc}") from exc
+        noeud = NoeudCommande(port_serie)
         while not arret_demande and rclpy.ok():
             rclpy.spin_once(noeud, timeout_sec=0.1)
+        arret_normal = True
     except (KeyboardInterrupt, ExternalShutdownException):
-        pass
+        arret_normal = True
     finally:
-        if port_serie.is_open:
-            port_serie.close()
-        if noeud is not None:
-            noeud.destroy_node()
-        rclpy.try_shutdown()
-        signal.signal(signal.SIGTERM, gestionnaire_precedent)
+        try:
+            if arret_normal and noeud is not None and port_serie.is_open:
+                try:
+                    erreur = noeud._restaurer_default_stm32()
+                except (s.SerialException, OSError) as exc:
+                    erreur = f"erreur série : {exc}"
+                if erreur:
+                    print(f"{NOM_PROFIL_ARRET} non confirmé : {erreur}", file=sys.stderr)
+                else:
+                    print(f"{NOM_PROFIL_ARRET} acquitté par le STM32", file=sys.stderr)
+        finally:
+            try:
+                if port_serie is not None:
+                    port_serie.close()
+            finally:
+                try:
+                    if noeud is not None:
+                        noeud.destroy_node()
+                    rclpy.try_shutdown()
+                finally:
+                    for sig, gestionnaire in gestionnaires.items():
+                        signal.signal(sig, gestionnaire)
 
 if __name__ == '__main__':
     main()
