@@ -12,8 +12,8 @@ bridge_stm32:
     kp_arriere: 0.050
     ti_avant: 0.480
     ti_arriere: 0.200
-    anticipation_max: 0.04
-    anticipation_facteur: 0.16
+    anticipation_max: 0.048
+    anticipation_facteur: 0.128
     integrale_max_avant: 1.0
     integrale_max_arriere: 0.30
     vitesse_max_avant_m_s: 4.0
