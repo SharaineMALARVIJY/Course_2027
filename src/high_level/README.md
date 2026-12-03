@@ -63,6 +63,9 @@ La consigne de direction est affichée et réglée en degrés. Le nœud
 la borne à **−30° et +30°** avant de la convertir en radians pour
 publier le message `AckermannDrive`.
 Les pas restent au moins égaux à 0,05 m/s et 0,5°.
+Les flèches et l’inversion `r` bornent la consigne de vitesse à
+**−4,0 à +20,0 m/s**. Le STM32 applique ensuite les limites de vitesse
+du profil actif.
 
 Le nœud `/teleop` affiche à **1 Hz** la vitesse mesurée par le STM32,
 la consigne et l’écart signé (vitesse mesurée moins consigne). Une
