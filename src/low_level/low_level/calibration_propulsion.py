@@ -24,6 +24,8 @@ from course_2027_mouvement import EssaiPropulsion, lancer_interactif
 
 VITESSES = {'avant': (0.3, 0.9, 1.5, 2.1), 'arriere': (0.3, 0.6, 0.9, 1.2)}
 PALIER_S = 0.5
+OBSERVATION_BASSE_VITESSE_S = 3.0
+PALIER_BASSE_VITESSE_S = 1.0
 UNITE_GAIN = 6  # Millionèmes sur l'UART.
 
 
@@ -244,6 +246,7 @@ class CalibrationPropulsion(EssaiPropulsion):
     def preparer_phase(self, phase):
         """Programmer les comparaisons par sens et les répétitions par candidat."""
         self.phase = phase
+        references_reprises = 0
         for sens, vitesses in VITESSES.items():
             kp, ti = self.candidats[sens]
             variantes = [(kp, ti)]
@@ -266,8 +269,17 @@ class CalibrationPropulsion(EssaiPropulsion):
             for vitesse in cibles:
                 for repetition in range(1, repetitions + 1):
                     for kp, ti in variantes:
-                        self.file.append(Passage(sens, vitesse, kp, ti, repetition))
-        self.journal('PHASE_PROPULSION', phase=self.phase, passages=len(self.file))
+                        passage = Passage(sens, vitesse, kp, ti, repetition)
+                        # Réutiliser la référence de cette campagne si ses gains et sa consigne coïncident.
+                        reference = next((bilan for mesure, bilan in self.resultats['reference']
+                                          if mesure == passage and bilan['echantillons_traction'] > 0), None)
+                        if phase in ('kp', 'ti') and reference is not None:
+                            self.resultats[phase].append((passage, reference))
+                            references_reprises += 1
+                        else:
+                            self.file.append(passage)
+        self.journal('PHASE_PROPULSION', phase=self.phase, passages=len(self.file),
+                     references_reprises=references_reprises)
 
     def finir_phase(self):
         if self.phase in ('kp', 'ti'):
@@ -308,6 +320,9 @@ class CalibrationPropulsion(EssaiPropulsion):
     def disponible(self, sens):
         return self.x if sens == 'arriere' else self.reglages['distance_max_m'] - self.x
 
+    def distance_minimum(self, passage):
+        return self.reserve_arret(passage.vitesse, passage.sens) + PALIER_S * passage.vitesse
+
     def prochain_passage(self):
         """Privilégier l'autre sens lorsque la distance restante permet son palier."""
         if not self.file:
@@ -319,7 +334,7 @@ class CalibrationPropulsion(EssaiPropulsion):
             passage = next((p for p in self.file if p.sens == sens), None)
             if passage is None:
                 continue
-            besoin = self.reserve_arret(passage.vitesse, sens) + PALIER_S * passage.vitesse
+            besoin = self.distance_minimum(passage)
             distances[sens] = {'consigne_m_s': passage.consigne, 'disponible_m': self.disponible(sens),
                                'minimum_estime_m': besoin}
             if besoin >= self.reglages['distance_max_m']:
@@ -341,6 +356,17 @@ class CalibrationPropulsion(EssaiPropulsion):
                 return
             if self.disponible(sens) > besoin:
                 self.preparer_passage(passage)
+                return
+        if not self.transit and set(distances) == {'arriere'}:
+            # Quand il ne reste que des reculs, réutiliser la piste libre devant
+            # au lieu de demander de déplacer la voiture à la main.
+            vitesse = 0.6 if self.reglages['distance_max_m'] >= 2 else VITESSES['avant'][0]
+            reserve = self.reserve_arret(vitesse, 'avant')
+            besoin = distances['arriere']['minimum_estime_m']
+            if self.disponible('avant') > reserve and self.reglages['distance_max_m'] - reserve > besoin:
+                self.journal('TRANSIT_PROPULSION', motif='regagner la distance nécessaire en arrière',
+                             distance_arriere_disponible_m=self.disponible('arriere'), minimum_estime_m=besoin)
+                self.preparer_passage(Passage('avant', vitesse, *self.reference['avant'], 0), transit=True)
                 return
         self.journal('PAUSE_PROPULSION', motif='distance restante insuffisante sans repositionnement',
                      phase=self.phase, passages=distances)
@@ -472,11 +498,34 @@ class CalibrationPropulsion(EssaiPropulsion):
         vitesse = max(self.passage.vitesse, abs(self.mesure.speed_m_s))
         if self.disponible(self.sens) <= self.reserve_arret(vitesse, self.sens):
             return 'fin de passage'
+        if self.palier_bas_observe(now):
+            return 'palier observé'
         return ''
+
+    def palier_bas_observe(self, now):
+        if self.transit or self.passage.vitesse != VITESSES[self.sens][0] or not self.mesures:
+            return False
+        if now - self.debut < OBSERVATION_BASSE_VITESSE_S:
+            return False
+        autre_sens = 'avant' if self.arriere else 'arriere'
+        suivant = next((p for p in self.file if p.sens == autre_sens), None)
+        if suivant is None or self.disponible(autre_sens) <= self.distance_minimum(suivant):
+            return False
+        esc = Stm32Debug.ESC_ARRIERE if self.arriere else Stm32Debug.ESC_AVANT
+        derniere = self.mesures[-1].temps
+        precedente = derniere
+        for mesure in reversed(self.mesures):
+            if (mesure.esc != esc or abs(mesure.vitesse - self.vitesse) > 0.05
+                    or precedente - mesure.temps > 0.15):
+                return False
+            if derniere - mesure.temps >= PALIER_BASSE_VITESSE_S:
+                return True
+            precedente = mesure.temps
+        return False
 
     def finir_passage(self, now):
         passage = self.passage
-        naturel = self.raison in ('fin de passage', 'durée maximale')
+        naturel = self.raison in ('fin de passage', 'durée maximale', 'palier observé')
         dans_piste = -0.02 <= self.x <= self.reglages['distance_max_m'] + 0.02
         distance_arret = self.distance_parcourue - self.distance_avant_arret
         vitesse_arret = self.vitesse_avant_arret

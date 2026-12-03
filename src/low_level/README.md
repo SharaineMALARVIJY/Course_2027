@@ -498,6 +498,14 @@ diagnostic du STM32 pour la campagne. Lancer une seule source de commande
 sur `/cmd_ackermann` pendant l’essai. Arrêter la téléopération et les
 autres nœuds de conduite avant de démarrer la calibration.
 
+Si un passage de référence de la campagne a déjà utilisé la même
+consigne et les mêmes gains, ses mesures comptent comme une des
+répétitions de comparaison. À 0,3 m/s, le nœud peut terminer après
+trois secondes d’observation et une seconde stable, si la branche
+suivante reste possible. Si seuls des essais arrière restent à faire,
+il utilise la place libre devant pour se replacer en avant quand la
+distance estimée le permet.
+
 La distance couvre chaque branche, arrêt compris. Le nœud réutilise
 l’impulsion de freinage avant de la téléopération et apprend la distance
 d’arrêt observée à mesure que la vitesse augmente. La valeur de `frein`
@@ -507,7 +515,8 @@ interrompt l’essai.
 
 Pour analyser un essai à partir du terminal, transmettre les lignes
 `CAMPAGNE_PROPULSION`, `PASSAGE_PROPULSION`,
-`DISTANCE_INSUFFISANTE_PROPULSION`, `PAUSE_PROPULSION`, `VALIDATION_PROPULSION` et
+`DISTANCE_INSUFFISANTE_PROPULSION`, `PAUSE_PROPULSION`,
+`TRANSIT_PROPULSION`, `VALIDATION_PROPULSION` et
 `ENREGISTREMENT_PROPULSION`. Inclure aussi `ECHEC_PROPULSION` si la
 campagne échoue. Les données comprennent les gains, le temps et
 la distance pour atteindre 90 % de la consigne, l’erreur de suivi, le
