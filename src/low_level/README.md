@@ -476,8 +476,11 @@ ros2 run low_level calibration_propulsion.py --ros-args \
 ```
 
 - **Entrée** lance la campagne ou demande une pause pendant un passage.
-  Après confirmation de l’immobilité, replacer la voiture avec la distance
-  libre dans le sens annoncé et appuyer sur **Entrée** pour reprendre.
+  Après une pause demandée au clavier et confirmation de l’immobilité,
+  replacer la voiture avec la distance libre devant, puis appuyer sur
+  **Entrée**. Le premier mouvement est en avant. Si seuls des essais
+  arrière restent à faire, le nœud fait d’abord un trajet de
+  repositionnement en avant, exclu des mesures de calibration.
 - **q** arrête le passage en cours, applique les gains retenus et les
   enregistre après acquittement dans le profil YAML. Avant la fin de la
   validation, les gains de référence sont conservés. Une installation

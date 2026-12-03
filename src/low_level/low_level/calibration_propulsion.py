@@ -158,10 +158,12 @@ class CalibrationPropulsion(EssaiPropulsion):
         self.x = 0.0
         self.position_sur_piste = False
         self.prochain_sens = 'avant'
+        self.reprise_avant = False
         self.file = []
         self.phase = None
         self.terminee = False
         self.passage = None
+        self.transit = False
         self.resultats = defaultdict(list)
         self.arrets = defaultdict(list)
         self.mesures = []
@@ -324,13 +326,26 @@ class CalibrationPropulsion(EssaiPropulsion):
                              distance_m=self.reglages['distance_max_m'], minimum_estime_m=besoin,
                              phase_manquante='palier et arrêt')
                 return
+            if self.reprise_avant and sens == 'arriere':
+                # Après un repositionnement manuel au début de la piste, rejoindre
+                # l'autre extrémité en avant si aucun palier avant n'est en attente.
+                kp, ti = self.reference['avant']
+                vitesse = VITESSES['avant'][0] if self.reglages['distance_max_m'] < 2 else 0.6
+                if self.disponible('avant') <= self.reserve_arret(vitesse, 'avant'):
+                    self.echec('Distance insuffisante pour reprendre en avant')
+                    return
+                self.preparer_passage(Passage('avant', vitesse, kp, ti, 0), transit=True)
+                return
             if self.disponible(sens) > besoin:
-                self.passage = passage
-                modifications = dict(passage.gains(), telemetrie_debug=True)
-                self.demander_profil(modifications, time.monotonic())
+                self.preparer_passage(passage)
                 return
         self.prochain_sens = self.file[0].sens
         self.mettre_en_pause()
+
+    def preparer_passage(self, passage, transit=False):
+        self.passage, self.transit = passage, transit
+        modifications = dict(passage.gains(), telemetrie_debug=True)
+        self.demander_profil(modifications, time.monotonic())
 
     def demander_profil(self, modifications, now):
         if self.profil != self.profil_essai or self.autre_commande() or not self.immobile(now):
@@ -389,10 +404,12 @@ class CalibrationPropulsion(EssaiPropulsion):
         self.a_apparier.clear()
         self.debug_a_apparier.clear()
         self.etat = 'palier'
+        self.reprise_avant = False
         self.numero += 1
         self.journal('DEPART_PROPULSION', numero=self.numero, phase=self.phase,
                      consigne_m_s=self.vitesse, gains=passage.gains(),
-                     repetition=passage.repetition, distance_disponible_m=self.distance_disponible,
+                     repetition=passage.repetition, transit=self.transit,
+                     distance_disponible_m=self.distance_disponible,
                      reserve_arret_m=self.reserve_arret(passage.vitesse, self.sens))
         self.publier(self.vitesse)
 
@@ -461,7 +478,7 @@ class CalibrationPropulsion(EssaiPropulsion):
         vitesse_arret = self.vitesse_avant_arret
         bilan = bilan_palier(passage, sorted(self.mesures, key=lambda m: m.temps),
                              self.profil_essai['parametres'][f'integrale_max_{self.sens}'])
-        bilan['valide'] = bilan['valide'] and naturel and dans_piste
+        bilan['valide'] = bilan['valide'] and naturel and dans_piste and not self.transit
         # Échantillonner la montée pour permettre de relire le terminal sans récupérer le CSV.
         trace = []
         index_precedent = -1
@@ -475,10 +492,10 @@ class CalibrationPropulsion(EssaiPropulsion):
                      consigne_m_s=self.vitesse, gains=passage.gains(), repetition=passage.repetition,
                      motif=self.raison, distance_m=self.distance_parcourue,
                      vitesse_avant_arret_m_s=vitesse_arret, distance_arret_m=distance_arret,
-                     temps_arret_s=self.immobile_depuis - self.debut_arret, x_m=self.x,
-                     dans_piste=dans_piste, trace=trace, **bilan)
+                     temps_arret_s=max(0.0, self.immobile_depuis - self.debut_arret), x_m=self.x,
+                     dans_piste=dans_piste, transit=self.transit, trace=trace, **bilan)
         self.passage = None
-        if naturel:
+        if naturel and not self.transit:
             # Une pause opérateur laisse le passage dans la file pour le refaire.
             self.file.remove(passage)
             self.resultats[self.phase].append((passage, bilan))
@@ -499,10 +516,13 @@ class CalibrationPropulsion(EssaiPropulsion):
             self.prochain_sens = 'avant' if self.arriere else 'arriere'
             self.etat = 'attente'
 
-    def mettre_en_pause(self):
+    def mettre_en_pause(self, reprise_avant=False):
         self.etat, self.action, self.en_cours = 'attente', None, False
         self.passage = None
         self.position_sur_piste = False
+        self.reprise_avant = reprise_avant
+        if reprise_avant:
+            self.prochain_sens = 'avant'
         position = 'la distance libre devant' if self.prochain_sens == 'avant' else 'la distance libre derrière'
         self.get_logger().info(f'Véhicule arrêté. Replacer avec {position}, puis appuyer sur Entrée.')
 
@@ -528,7 +548,7 @@ class CalibrationPropulsion(EssaiPropulsion):
 
     def apres_interruption(self, now):
         if self.action == 'pause':
-            self.mettre_en_pause()
+            self.mettre_en_pause(reprise_avant=True)
         elif self.action == 'quitter' and self.reference:
             # Le YAML est écrit après confirmation du profil complet, diagnostic remis à son état initial.
             self.action = 'sauvegarde'
@@ -554,7 +574,6 @@ class CalibrationPropulsion(EssaiPropulsion):
         self.etat = 'termine'
 
     def cycle(self):
-        now = time.monotonic()
         if self.clavier is not None and select.select([self.clavier], [], [], 0)[0]:
             touches = os.read(self.clavier, 32)
             if b'q' in touches:
@@ -566,6 +585,7 @@ class CalibrationPropulsion(EssaiPropulsion):
                     reponse = self.armer(None, Trigger.Response())
                     if not reponse.success:
                         self.get_logger().warn(reponse.message)
+        now = time.monotonic()
         if self.etat == 'attente' and self.en_cours:
             self.prochain_passage()
         elif self.etat == 'application':
