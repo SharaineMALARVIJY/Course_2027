@@ -170,6 +170,12 @@ ros2 topic hz /stm32
   de vitesse représentent les mm/s avec un offset de 4000 et les trois
   chiffres de direction représentent les degrés avec un offset de 90.
   Les valeurs hors capacité de ces champs sont ignorées et signalées.
+- Côté STM32, l’interruption UART place les trames terminées dans une
+  file. La boucle principale copie sous interruptions masquées les
+  octets reçus, le NUL final et les métadonnées avant de libérer la case.
+  Une consigne de conduite copie ainsi 11 octets de trame au lieu de
+  recopier la case entière de 200 octets. Les trames de profil utilisent
+  la même file. Le format UART et les délais du watchdog sont inchangés.
 - Le STM32 acquiert et émet à 40 Hz, soit une trame toutes les 25 ms. Le bridge publie `/stm32` avec le type
   `low_level/msg/Stm32Telemetry` et le repère `base_link`. Un seul timer
   lit l’UART et publie le dernier échantillon frais. Le paramètre entier

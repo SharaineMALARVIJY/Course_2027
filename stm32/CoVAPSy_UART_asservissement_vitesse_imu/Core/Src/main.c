@@ -1495,10 +1495,15 @@ static void traiter_commandes_uart(void)
 {
 	uint8_t fin = commande_ecriture;
 	while (commande_lecture != fin) {
-		// Copie avant de rendre la case au producteur dans l'interruption.
+		// Copier la trame utile et son NUL avant de rendre la case à l'ISR.
+		// Une consigne de conduite est bien plus courte qu'un profil complet.
 		uint32_t primask = __get_PRIMASK();
 		__disable_irq();
-		TrameCommande trame = commandes[commande_lecture];
+		const TrameCommande *source = &commandes[commande_lecture];
+		TrameCommande trame;
+		trame.longueur = source->longueur;
+		trame.reception_ms = source->reception_ms;
+		memcpy(trame.octets, source->octets, trame.longueur + 1U);
 		commande_lecture = (commande_lecture + 1U) % COMMANDE_FILE_TAILLE;
 		__set_PRIMASK(primask);
 
