@@ -5,26 +5,22 @@ L'entraînement utilise **Webots R2025a**, **Gymnasium** et **Stable-Baselines3 
 **1. Lancer Webots en mode rapide (terminal 1)**
 
 ```bash
-cd ~/Course_2027/RL/reference_2023
 webots --mode=fast --no-rendering worlds/train_track_2023.wbt
 ```
 
 **2. Activer l'environnement Python (terminal 2)**
 
 ```bash
-cd ~/Documents/ROS/ros2_ws
 source .venv-rl/bin/activate
 
 export WEBOTS_HOME=/usr/local/webots
 export PYTHONPATH="$WEBOTS_HOME/lib/controller/python:$PYTHONPATH"
-
-cd RL/reference_2023/controllers/TT02_controller_RL
 ```
 
 **3. Démarrer l'entraînement PPO**
 
 ```bash
-python TT02_controller_RL.py
+python controllers/TT02_controller_RL/TT02_controller_RL.py
 ```
 
 Le paramètre `--steps` définit le nombre de transitions d'entraînement (1 millons par defaut). Le modèle est sauvegardé automatiquement à la fin.
