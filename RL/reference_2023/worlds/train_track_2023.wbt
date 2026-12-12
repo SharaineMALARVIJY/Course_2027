@@ -6,7 +6,7 @@ EXTERNPROTO "../protos/TT02_2023b.proto"
 EXTERNPROTO "../protos/TT02_2023b_RL.proto"
 
 WorldInfo {
-  basicTimeStep 16
+  basicTimeStep 32
 }
 Viewpoint {
   orientation -0.6021245644968605 0.5602573222968679 0.5688213618019365 2.0391039856436173
