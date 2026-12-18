@@ -30,4 +30,9 @@ install(DIRECTORY low_level/modules
 install(DIRECTORY config launch DESTINATION share/${PROJECT_NAME})
 
 ament_export_dependencies(rosidl_default_runtime)
+if(BUILD_TESTING)
+  find_package(ament_cmake_pytest REQUIRED)
+  ament_add_pytest_test(test_braquage test/test_braquage.py)
+endif()
+
 ament_package()

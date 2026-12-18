@@ -9,6 +9,7 @@ setup(
         ('share/ament_index/resource_index/packages', ['resource/high_level']),
         ('share/high_level', ['package.xml', 'README.md']),
     ],
+    tests_require=['pytest'],
     install_requires=['setuptools', 'click'],
     maintainer='sorbonne',
     maintainer_email='sorbonne@todo.todo',
