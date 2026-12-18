@@ -156,7 +156,7 @@ class CalibrationDirection(MesureDirection):
         dt = self.reception - reception
         rotation = ((avant.yaw_rate_rad_s + msg.yaw_rate_rad_s) / 2 - self.biais_gyro) * dt
         if distance != self.distance_parcourue:
-            # La phase d'arrêt avant envoie une impulsion négative pour freiner.
+            # Pendant l’arrêt à consigne nulle, conserver le sens du passage.
             deplacement = (-1 if self.arriere else 1) * (self.distance_parcourue - distance)
             self.x += deplacement * math.cos(self.cap + rotation / 2)
             self.y += deplacement * math.sin(self.cap + rotation / 2)

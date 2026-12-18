@@ -1,0 +1,85 @@
+"""Tests hors ROS de la recherche des positions de braquage."""
+
+import math
+from pathlib import Path
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'low_level'))
+from modules.braquage import Balayage, Trajectoire, angle_equivalent
+
+
+class TestBraquage(unittest.TestCase):
+    def test_retour_meme_braquage(self):
+        for signe in (-1, 1):
+            pose = Trajectoire()
+            for sens in (1, -1):
+                for _ in range(70):
+                    pose.avancer(sens * 0.01, signe * sens * 0.02)
+            self.assertAlmostEqual(pose.x, 0)
+            self.assertAlmostEqual(pose.y, 0)
+            self.assertAlmostEqual(pose.cap, 0)
+            self.assertFalse(pose.derive(0.15, 10))
+
+    def test_derive_cumulee_et_cap(self):
+        pose = Trajectoire()
+        for _ in range(2):
+            pose.avancer(0.65, 0)
+            pose.avancer(-0.57, 0)
+        self.assertTrue(pose.derive(0.15, 10))
+        pose = Trajectoire()
+        pose.avancer(0.5, 0.4)
+        pose.avancer(-0.5, -0.2)
+        self.assertFalse(pose.derive(0.15, 15))
+        self.assertTrue(pose.derive(0.15, 10))
+
+    def test_angles_signes(self):
+        for deg in (-21.4, 0, 25.3):
+            rotation = 0.4 * math.tan(math.radians(deg)) / 0.257
+            self.assertAlmostEqual(angle_equivalent(0.257, rotation, 0.4), deg)
+
+    def test_plateau_symetrique(self):
+        for signe in (-1, 1):
+            essai = Balayage(0, signe * 30, 0.3)
+            positions = []
+            for angle in (1, 2, 3, 3.1, 3.05):
+                positions.append(essai.position)
+                essai.mesurer(angle * signe)
+            self.assertEqual(positions, [signe * i for i in (1, 2, 3, 4, 4)])
+            self.assertEqual(essai.resultat, (3 * signe, 3.0 * signe))
+            self.assertFalse(essai.plafonne)
+
+    def test_depart_profil_et_retour(self):
+        for signe in (-1, 1):
+            essai = Balayage(0, signe * 30, 0.3, butee=signe * 28)
+            for position in (25, 26, 26, 24, 23):
+                self.assertEqual(essai.position, signe * position)
+                essai.mesurer(signe * min(position, 24))
+            self.assertEqual(essai.resultat, (24 * signe, 24.0 * signe))
+
+    def test_marge_bornee(self):
+        self.assertEqual(Balayage(0, -30, 0.3, -21).position, -18)
+        self.assertEqual(Balayage(2, 20, 0.3, 28, 2).position, 18)
+        self.assertEqual(Balayage(2, -20, 0.3, -1, 8).position, 1)
+        with self.assertRaises(ValueError):
+            Balayage(0, 30, 0.3, 28, 0)
+
+    def test_plafond(self):
+        essai = Balayage(1, -2, 0.3)
+        for angle in (0.5, -0.5, -1.5, -1.5):
+            essai.mesurer(angle)
+        self.assertEqual(essai.resultat, (-2, -1.5))
+        self.assertTrue(essai.plafonne)
+
+    def test_interruption_si_incoherent(self):
+        essai = Balayage(0, 30, 0.3)
+        essai.mesurer(2.0)
+        essai.mesurer(2.1)
+        with self.assertRaises(ValueError):
+            essai.mesurer(3.1)
+        self.assertEqual(essai.position, 2)
+        self.assertIsNone(essai.resultat)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -9,7 +9,7 @@ Installer `high_level` et `low_level` en suivant le
 [guide d’installation sur la Pi](../low_level/README.md#installer-sur-la-raspberry-pi).
 Avec le [bridge déjà démarré](../low_level/README.md#démarrer-et-vérifier),
 ouvrir un second terminal interactif. En SSH, demander un terminal
-avec `ssh -t sorbonne@sorbonne.local`.
+avec `ssh -t <utilisateur>@<hôte>`.
 
 ```sh
 source /opt/ros/jazzy/setup.bash
@@ -30,22 +30,23 @@ Utiliser une seule source de commandes de conduite à la fois.
 | `u` / `i` | Augmenter ou diminuer le pas de vitesse de 0,05 m/s. |
 | `j` / `k` | Augmenter ou diminuer le pas de braquage de 0,5°. |
 | `r` | Inverser le signe de la vitesse demandée. |
-| `s` | Arrêter. En marche avant, une mesure récente au-dessus du seuil déclenche d’abord un freinage. |
-| `q` ou Ctrl+C | Envoyer le neutre et quitter. |
+| `s` | Demander immédiatement 0 m/s et 0° puis maintenir cette consigne. |
+| `q` ou Ctrl+C | Envoyer la même consigne et quitter. |
 
 ## Fonctionnement et réglages
 
 Après la première commande, le nœud publie un message `AckermannDrive`
 sur `/cmd_ackermann` à 20 Hz. Les limites clavier sont −4 à +20 m/s
-et ±30°. Le STM32 applique ensuite les limites du profil actif.
-Si les commandes cessent, son watchdog annule la traction et recentre
-la direction.
+et ±30°. Le profil du STM32 calibre le braquage et les PWM de traction.
+Il ne plafonne plus la consigne de vitesse.
 
-En marche avant au-dessus de 0,035 m/s, **s** envoie une courte demande
-de recul pour déclencher le freinage et suspend les répétitions.
-Le nœud envoie le neutre lorsque la vitesse atteint le seuil ou lorsque
-la télémétrie manque depuis 150 ms. Un recul reste possible si le
-neutre arrive trop tard.
+Avec le [firmware pwm3](../../stm32/README.md), **s** demande l’arrêt dans
+les deux sens, même sans télémétrie. Le STM32 choisit le freinage ou la roue
+libre. Une consigne négative demande le recul.
+
+Le clavier maintient la dernière consigne même sans nouvelle touche.
+Le watchdog du STM32 intervient si les trames de commande cessent
+(500 ms sur Sorbonne1). Il impose une vitesse nulle et recentre la direction.
 
 La vitesse mesurée, la consigne et leur écart s’affichent à 1 Hz.
 Une mesure indisponible est signalée à l’écran.

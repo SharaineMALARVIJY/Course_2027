@@ -7,9 +7,8 @@ aussi le lidar RPLIDAR C1 et les transformations fixes du véhicule.
 ## Installer sur la Raspberry Pi
 
 La voiture utilise ROS 2 Jazzy et le workspace `~/ros2_ws`.
-Connecter le poste au Wi-Fi `rosconfr-5G` avec le mot de passe
-`rosconfr2026`, puis ouvrir une session avec
-`ssh sorbonne@sorbonne.local`. Le mot de passe SSH est `sorbonne`.
+Connecter le poste au réseau de la voiture, puis ouvrir une session avec
+`ssh <utilisateur>@<hôte>` en utilisant les identifiants fournis par l’équipe.
 
 Sur une Pi où Jazzy, Git, `vcs`, `colcon` et un `rosdep` initialisé sont
 disponibles, cloner le dépôt dans `~/ros2_ws` s’il n’y est pas déjà.
@@ -93,10 +92,17 @@ nom correspond au profil en minuscules. Les paramètres sont rangés sous
 
 Le STM32 applique le profil en RAM après réception de la télémétrie,
 lorsque le véhicule est immobile et le variateur au neutre. Le profil
-définit notamment les limites de vitesse, les offsets et les butées de
+définit notamment les seuils PWM, les offsets et les butées de
 direction, les gains de propulsion et le délai du watchdog. Sur
-Sorbonne1, les limites sont −2 à +4 m/s, le watchdog vaut 500 ms et le
-sonar est désactivé.
+Sorbonne1, le watchdog vaut 500 ms et le sonar est désactivé.
+
+Recompiler le paquet (y compris `Stm32Debug`) et mettre à jour le firmware et le bridge ensemble. Le watchdog demande un arrêt régulé. Le démarrage et le désarmement explicite incluent une poussée avant de 40 ms. Les profils UART antérieurs à `pwm3` sont refusés. Voir les [essais ESC](../../stm32/machine-etats-esc.md) avant roulage. Le bloc UART
+`pwm3,min_av,max_av,min_ar,max_ar,seuil_armement_ar` remplace les deux plafonds de vitesse
+après le filtre de fourche. Les anciens YAML sans seuils reçoivent les
+valeurs par défaut. Les anciennes clés de vitesse ne limitent plus les
+consignes. La plage encodable reste de −4,000 à +95,999 m/s.
+Les seuils sont des entiers en µs et doivent respecter
+`1000 ≤ max_ar < min_ar < 1480 < min_av < max_av ≤ 2000`.
 
 À l’arrêt, on peut par exemple demander l’activation du sonar sur un
 véhicule équipé ou afficher le diagnostic de propulsion :
@@ -109,10 +115,23 @@ ros2 topic echo --once /stm32_debug
 
 Vérifier l’acquittement du STM32 dans le terminal ou sur
 `/bridge_stm32/profil_applique`. Pour conserver un réglage au prochain
-démarrage, modifier le YAML. À l’arrêt normal, le bridge demande le
-neutre puis le retour au [profil embarqué](config/default_stm32.yaml)
+démarrage, modifier le YAML. À l’arrêt normal, le bridge demande 0 m/s et 0° puis le retour au [profil embarqué](config/default_stm32.yaml)
 une fois l’immobilité confirmée. Si les commandes cessent brutalement,
 le watchdog du STM32 prend le relais.
+
+### Arrêt et perte de commandes
+
+Chaque message `/cmd_ackermann` produit une seule trame. Le bridge ne répète
+pas la dernière vitesse. Pour arrêter dans les deux sens, publier `speed = 0.0`.
+Le STM32 gère le freinage, la roue libre et le désarmement. Une vitesse
+négative demande le recul. Le watchdog embarqué applique une consigne nulle
+si les trames valides cessent.
+
+Les calibrations publient zéro pendant le suivi de l’arrêt et attendent une
+vitesse nulle confirmée pendant 350 ms avant de poursuivre. La calibration
+du braquage maximal conserve l’angle du passage pendant cette phase.
+Le bridge demande 0 m/s et 0° si l’éditeur du profil temporaire disparaît
+ou perd son exclusivité, puis tente de restaurer le profil initial.
 
 ### Paramètres de profil
 
@@ -123,25 +142,41 @@ acceptées par le bridge.
 | Paramètre | Sorbonne1 | Effet et valeurs acceptées |
 | --- | --- | --- |
 | `nom_affiche` | `-Sorbonne1 2027-` | Nom sur l’écran. 1 à 16 caractères ASCII imprimables, virgule exclue. |
+| `angle_max_gauche_deg`, `angle_max_droite_deg` | +25° / −25° | Angles véhicule initiaux, à mesurer. Gauche positive, droite négative, jusqu’à 90° en valeur absolue, résolution 0,1°. Deux champs signés en dixièmes après Ti arrière. |
 | `direction_centre_deg` | 0° | Angle de référence et de retour lorsque la commande expire. Entier strictement entre les butées. |
 | `direction_offset_avant_deg`, `direction_offset_arriere_deg` | −2,5° / −8,1° | Corrections de braquage selon le signe de la consigne. De −25° à +25°, par pas de 0,1°. Une consigne de vitesse nulle utilise l’offset avant tant que la commande reste active. |
-| `direction_gauche_deg`, `direction_droite_deg` | +28° / −21° | Butées appliquées à l’angle corrigé. Entiers avec `−30 ≤ droite < centre < gauche ≤ 30`. |
-| `vitesse_max_avant_m_s`, `vitesse_max_arriere_m_s` | 4,0 / 2,0 m/s | Magnitudes maximales des consignes. Plages d’encodage de 0,001 à 95,999 m/s en avant et de 0,001 à 4,000 m/s en arrière. |
-| `watchdog_ms` | 500 ms | Délai sans consigne valide avant annulation de la traction et recentrage. Entier de 100 à 10 000 ms. |
+| `direction_gauche_deg`, `direction_droite_deg` | +28° / −21° | Positions servo aux angles maximaux. Entiers avec `−30 ≤ droite < centre < gauche ≤ 30`. |
+| `pwm_min_av_us`, `pwm_max_av_us` | 1545 / 1850 µs | Début et pleine puissance avant. Le minimum sert aussi au réarmement. |
+| `pwm_min_ar_us`, `pwm_max_ar_us` | 1370 / 1065 µs | Début et pleine puissance arrière. La largeur diminue quand l’effort augmente. |
+| `watchdog_ms` | 500 ms | Délai sans consigne valide avant consigne de vitesse nulle et recentrage. Entier de 100 à 10 000 ms. |
 | `fourche_filtre_us` | 20 µs | Durée minimale à l’état bas d’une impulsion de la fourche. Entier de 1 à 100 µs. À augmenter progressivement si la vitesse fluctue à l’arrêt. Voir le [réglage du filtre](../../stm32/README.md#régler-le-filtre-de-la-fourche-optique). |
 | `kp_avant`, `kp_arriere` | 0,050 / 0,050 | Gains proportionnels du PI, de 0 à 1. |
 | `ti_avant`, `ti_arriere` | 0,480 / 0,200 s | Temps d’intégration du PI, de 0,05 à 10 s. À Kp fixe, un Ti plus court accélère la correction intégrale. |
 | `integrale_max_avant`, `integrale_max_arriere` | 1,00 / 0,30 | Bornes en valeur absolue de la contribution intégrale, de 0 à 1. |
 | `anticipation_facteur` | 0,128 par m/s | Commande ajoutée par m/s de vitesse cible, commune aux deux sens. De 0 à 99,999999. |
 | `anticipation_max` | 0,048 | Plafond de cette anticipation, de 0 à 1 en commande normalisée. |
-| `frein` | −1,0 | Commande appliquée quand l’ESC est en état de freinage. De −1 à 0, soit 1 000 à 1 480 µs avec les constantes PWM actuelles. |
+| `pwm_seuil_armement_ar_us` | 1425 µs | PWM maximal de préparation du recul. Entier entre `pwm_min_ar_us` et 1429 inclus. Les corrections plus faibles donnent le neutre, sauf demande de recul. |
+| `frein` | 1,0 | Coefficient global k du PI en freinage, de 0,000001 à 5. Les profils avec frein négatif doivent être migrés. |
 | `sonar_actif` | `false` | Active la lecture du SRF10. Booléen. |
 | `telemetrie_debug` | `false` | Ajoute les données de propulsion publiées sur `/stm32_debug`. Booléen. |
 
 `profil` sélectionne le fichier au démarrage et `publication_hz` règle la
 cadence ROS du bridge. Ces deux paramètres pilotent le nœud ROS.
 
-## Calibrer la direction
+## Calibrer les angles maximaux de direction
+
+Suivre le [guide de calibration des angles maximaux](README_calibration_direction_max.md)
+pour préparer la voiture, lancer les allers-retours automatiques et vérifier
+les quatre valeurs enregistrées dans le profil.
+
+Avant le premier départ, mesurer l’empattement, vérifier les limites du
+servo et arrêter les autres sources de commandes Ackermann. **Entrée**
+lance la série ou demande une pause. Après les deux balayages, **q**
+valide les résultats. **Ctrl+C** permet de quitter avant validation.
+
+Calibrer ensuite les offsets de ligne droite avec le nœud ci-dessous.
+
+## Calibrer les offsets de direction
 
 Démarrer le bridge, arrêter les autres sources de `/cmd_ackermann` et
 placer le véhicule en ligne droite, avec 3,5 m libres par défaut,

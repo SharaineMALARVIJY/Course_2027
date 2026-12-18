@@ -17,6 +17,7 @@ install(PROGRAMS
   low_level/bridge_stm32.py
   low_level/odom.py
   low_level/calibration_direction.py
+  low_level/calibration_direction_max.py
   low_level/calibration_propulsion1.py
   low_level/calibration_propulsion2.py
   low_level/calibration_propulsion3.py

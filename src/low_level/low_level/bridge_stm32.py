@@ -15,6 +15,7 @@ from rcl_interfaces.msg import ParameterDescriptor, SetParametersResult
 import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
+from rclpy.parameter import Parameter
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from rclpy.signals import SignalHandlerOptions
 import serial as s
@@ -26,7 +27,7 @@ from modules.profil import (
 )
 
 
-TELEMETRIE_MAX_OCTETS = 160
+TELEMETRIE_MAX_OCTETS = 224
 CHAMPS_UART = (
     'speed_mm_s', 'battery_mv', 'qx', 'qy', 'qz', 'qw',
     'gyro_brut', 'accel_x_brut', 'accel_y_brut', 'imu_valid',
@@ -40,6 +41,7 @@ PUBLICATION_HZ_MAX = 40
 ATTENTE_TRAME_S = 0.004
 PROFIL_ATTENTE_S = 1.0
 PROFIL_DEMARRAGE_S = 5.0
+TRAME_ARRET = b'v04000a0900\r'  # 0 m/s et 0° véhicule
 PROFIL_ARRET_S = 3.0
 NOM_PROFIL_ARRET = 'default_stm32'
 REPONSES_PROFIL = {
@@ -60,6 +62,11 @@ class NoeudCommande(Node):
         self._resynchroniser_ecriture = True
         self.create_subscription(AckermannDrive, 'cmd_ackermann', self._cmd_ackermann_callback, 1)
 
+        self.declare_parameter('profil_temporaire', False, ignore_override=True)
+        self._profil_initial = None
+        self._editeur_essai = None
+        self._reprise = False
+        self.create_timer(0.25, self._surveiller_profil)
         self._ligne_rx = bytearray()
         self._ligne_rx_trop_longue = False
         self.publisher_stm32 = self.create_publisher(Stm32Telemetry, 'stm32', 10)
@@ -98,13 +105,19 @@ class NoeudCommande(Node):
 
     def _cmd_ackermann_callback(self, message):
         """Encoder une commande par message ROS. Le STM32 applique la calibration de direction."""
-        direction = 90 + math.degrees(message.steering_angle)
+        if self._profil_initial is not None and (
+                self._reprise or self._editeur_unique() != self._editeur_essai):
+            self._reprise = True
+            self._ecrire_trame(TRAME_ARRET)
+            return
+        direction = math.degrees(message.steering_angle)
         vitesse = 4000 + message.speed * 1000
-        if not (0 <= vitesse <= 99999 and 0 <= direction <= 999):
+        if not (0 <= vitesse <= 99999 and math.isfinite(direction)):
             self.get_logger().warn("Consigne Ackermann impossible à encoder sur l’UART")
             return
 
-        trame = f'v{int(vitesse):05d}d{int(direction):03d}\r'.encode('ascii')
+        champ = f'a{900 + round(10 * max(-90, min(90, direction))):04d}'
+        trame = f'v{int(vitesse):05d}{champ}\r'.encode('ascii')
         erreur = self._ecrire_trame(trame)
         if erreur:
             self.get_logger().error(erreur)
@@ -130,6 +143,8 @@ class NoeudCommande(Node):
 
         nom = profil['nom_affiche']
         centre = profil['direction_centre_deg']
+        angle_g = profil['angle_max_gauche_deg']
+        angle_d = profil['angle_max_droite_deg']
         offset_avant = profil['direction_offset_avant_deg']
         offset_arriere = profil['direction_offset_arriere_deg']
         gauche = profil['direction_gauche_deg']
@@ -144,18 +159,24 @@ class NoeudCommande(Node):
             and all(0 <= profil[champ] <= 1 for champ in (
                 'anticipation_max', 'integrale_max_avant', 'integrale_max_arriere',
             ))
-            and -1 <= profil['frein'] <= 0
+            and 1 / ECHELLE_PROFIL <= profil['frein'] <= 5
         )
-        vitesse_max_avant = profil['vitesse_max_avant_m_s']
-        vitesse_max_arriere = profil['vitesse_max_arriere_m_s']
+        min_av, max_av = profil['pwm_min_av_us'], profil['pwm_max_av_us']
+        min_ar, max_ar = profil['pwm_min_ar_us'], profil['pwm_max_ar_us']
+        seuil_ar = profil['pwm_seuil_armement_ar_us']
+        angles_valides = 0 < angle_g <= 90 and -90 <= angle_d < 0 and all(
+            math.isclose(a * 10, round(a * 10), abs_tol=1e-8, rel_tol=0.0)
+            for a in (angle_g, angle_d)
+        )
         offsets_valides = all(
-            -25 <= offset <= 25
+            -25 <= offset <= 25 and angle_d < -offset < angle_g
             and math.isclose(offset * 10, round(offset * 10), abs_tol=1e-8, rel_tol=0.0)
             for offset in (offset_avant, offset_arriere)
         )
-        if not (0.001 <= vitesse_max_avant <= 95.999 and 0.001 <= vitesse_max_arriere <= 4.0
+        if not (1000 <= max_ar < min_ar < 1480 < min_av < max_av <= 2000
+                and min_ar <= seuil_ar <= 1429
                 and gains_valides and re.fullmatch(r'[ -~]{1,16}', nom) and ',' not in nom
-                and -30 <= droite < centre < gauche <= 30
+                and -30 <= droite < centre < gauche <= 30 and angles_valides
                 and offsets_valides
                 and 100 <= watchdog <= 10000 and 1 <= fourche_filtre_us <= 100):
             self.get_logger().info(REPONSES_PROFIL[b'invalide'])
@@ -177,8 +198,9 @@ class NoeudCommande(Node):
             f'{centre},{int(offset_avant)},{gauche},{droite},{watchdog},{nom},{int(sonar_actif)},'
             f'{gain_ki_historique},{asservissement},1000000,1000000,{frein},'
             f'{int(offset_arriere)},{fourche_filtre_us},'
-            f'{round(vitesse_max_avant * 1000)},{round(vitesse_max_arriere * 1000)},'
-            f'{avant_ddeg},{arriere_ddeg},{int(profil["telemetrie_debug"])},{kp_ar},{ti_ar}\r'
+            f'pwm3,{min_av},{max_av},{min_ar},{max_ar},{seuil_ar},'
+            f'{avant_ddeg},{arriere_ddeg},{int(profil["telemetrie_debug"])},{kp_ar},{ti_ar},'
+            f'{round(angle_g * 10)},{round(angle_d * 10)}\r'
         ).encode('ascii')
         # Le résultat de la transmission est incertain jusqu'à l'accusé du STM32.
         if not self._arret:
@@ -207,20 +229,54 @@ class NoeudCommande(Node):
                 self._attendre_trame = parametre.value == PUBLICATION_HZ_MAX
                 self.timer_lecture.reset()
 
+    def _editeur_unique(self):
+        editeurs = self.get_publishers_info_by_topic('cmd_ackermann')
+        return bytes(editeurs[0].endpoint_gid) if len(editeurs) == 1 else None
+
+    def _surveiller_profil(self):
+        """Un arrêt brutal du client ne doit pas laisser son étalonnage actif."""
+        if self._profil_initial is None:
+            return
+        if not self._reprise and self._editeur_unique() == self._editeur_essai:
+            return
+        self._reprise = True
+        self._ecrire_trame(TRAME_ARRET)
+        # Le STM32 refuse un profil tant que le véhicule n'est pas immobilisé.
+        # Réessayer au prochain cycle, y compris si un acquittement a été perdu.
+        parametres = [Parameter(nom, value=v) for nom, v in self._profil_initial.items()]
+        parametres.append(Parameter('profil_temporaire', value=False))
+        if self.set_parameters_atomically(parametres).successful:
+            self.get_logger().info('Profil initial rétabli après interruption de l’essai.')
+
     def _modifier_profil(self, parametres):
         """Attendre la confirmation STM32 avant de valider la modification côté ROS."""
         for parametre in parametres:
             if parametre.name == 'publication_hz' and not self._frequence_valide(parametre.value):
                 return SetParametersResult(successful=False, reason="publication_hz doit être un entier de 20 à 40 Hz")
         modifications = {p.name: p.value for p in parametres if p.name in PROFIL_DEFAUT}
+        temporaire = next((p.value for p in parametres if p.name == 'profil_temporaire'), None)
         if not modifications:
-            return SetParametersResult(successful=True)
+            return SetParametersResult(successful=temporaire is None)
         if self._profil_demarrage is not None or self._profil_en_attente is not None:
             return SetParametersResult(successful=False, reason="Profil STM32 de démarrage en cours")
         if any(not type_profil_valide(nom, valeur) for nom, valeur in modifications.items()):
             return SetParametersResult(successful=False, reason="Type de paramètre du profil invalide")
 
         profil = {nom: self.get_parameter(nom).value for nom in PROFIL_DEFAUT}
+        if self._profil_initial is not None:
+            if temporaire is not False or dict(profil, **modifications) != self._profil_initial:
+                return SetParametersResult(successful=False, reason='Profil temporaire en cours')
+            self._reprise = True
+        elif temporaire is False:
+            return SetParametersResult(successful=False, reason='Aucun profil temporaire à restaurer')
+        elif temporaire:
+            editeur = self._editeur_unique()
+            if editeur is None:
+                return SetParametersResult(successful=False, reason='Éditeur Ackermann unique requis')
+            self._profil_initial = profil.copy()
+            self._editeur_essai = editeur
+            # En cas d'échec ou d'ACK perdu, le profil matériel est incertain.
+            self._reprise = True
         profil.update(modifications)
         if not self._envoyer_profil(profil):
             return SetParametersResult(successful=False, reason="Profil STM32 non envoyé")
@@ -232,6 +288,9 @@ class NoeudCommande(Node):
             if self._profil_en_attente is not None:
                 time.sleep(0.01)
         if self._profil_resultat == b'ok':
+            self._reprise = False
+            if temporaire is False:
+                self._profil_initial = self._editeur_essai = None
             return SetParametersResult(successful=True)
         return SetParametersResult(successful=False, reason="Profil STM32 non confirmé")
 
@@ -327,16 +386,20 @@ class NoeudCommande(Node):
     def _decoder_trame_stm32(self, trame):
         """Mettre de côté la dernière trame complète avec son horodatage de réception."""
         champs = trame.split(b',')
-        if champs[0] != b't' or len(champs) not in (FIN_TELEMETRIE, FIN_TELEMETRIE + 3):
+        if champs[0] != b't' or len(champs) not in (FIN_TELEMETRIE, FIN_TELEMETRIE + 10):
             return
         try:
             mesures = dict(zip(CHAMPS_UART, map(int, champs[1:])))
             if len(champs) > FIN_TELEMETRIE:
                 # Le suffixe debug appartient au même échantillon UART.
-                etat, commande, integrale = map(int, champs[FIN_TELEMETRIE:])
-                if not (0 <= etat <= 8 and -1000 <= commande <= 1000 and -1000 <= integrale <= 1000):
+                donnees = tuple(map(int, champs[FIN_TELEMETRIE:]))
+                etat, commande, integrale, u, cible, vitesse, pwm, flags, frein_ms, neutre_ms = donnees
+                if not (0 <= etat <= 7 and -1000 <= commande <= 1000 and -1000 <= integrale <= 1000
+                        and 1000 <= pwm <= 2000 and 0 <= flags <= 15
+                        and 0 <= frein_ms <= 20 and 0 <= neutre_ms <= 200
+                        and all(abs(x) <= 2147483647 for x in (u, cible, vitesse))):
                     return
-                mesures['debug'] = (etat, commande, integrale)
+                mesures['debug'] = donnees
         except ValueError:
             return
 
@@ -383,10 +446,14 @@ class NoeudCommande(Node):
             # Créer l’éditeur au premier diagnostic pour éviter son coût en mode normal.
             if self.publisher_debug is None:
                 self.publisher_debug = self.create_publisher(Stm32Debug, 'stm32_debug', 10)
-            etat, commande, integrale = mesures['debug']
+            etat, commande, integrale, u, cible, vitesse, pwm, flags, frein_ms, neutre_ms = mesures['debug']
             debug = Stm32Debug(
                 header=msg.header, etat_esc=etat,
                 commande=commande / 1000.0, integrale=integrale / 1000.0,
+                sortie_pi=u / 1000.0, cible_m_s=cible / 1000.0, vitesse_pi_m_s=vitesse / 1000.0,
+                pwm_us=pwm, frein_memorise=bool(flags & 1), arret_confirme=bool(flags & 2),
+                repos_fourche=bool(flags & 4), commande_active=bool(flags & 8),
+                frein_ms=frein_ms, neutre_ms=neutre_ms,
             )
             self.publisher_debug.publish(debug)
 
@@ -397,12 +464,12 @@ class NoeudCommande(Node):
         self._ligne_rx.clear()
         self._ligne_rx_trop_longue = False
         self._port_serie.reset_input_buffer()
-        erreur = self._ecrire_trame(b'v04000d090\r')
+        erreur = self._ecrire_trame(TRAME_ARRET)
         if erreur:
             return erreur
 
         try:
-            profil = charger_profil(NOM_PROFIL_ARRET)
+            profil = self._profil_initial or charger_profil(NOM_PROFIL_ARRET)
         except Exception as exc:
             return f"chargement du profil impossible : {exc}"
 
@@ -459,13 +526,14 @@ def main(args=None):
         try:
             if arret_normal and noeud is not None and port_serie.is_open:
                 try:
+                    cible = 'Profil initial' if noeud._profil_initial else NOM_PROFIL_ARRET
                     erreur = noeud._restaurer_default_stm32()
                 except (s.SerialException, OSError) as exc:
                     erreur = f"erreur série : {exc}"
                 if erreur:
-                    print(f"{NOM_PROFIL_ARRET} non confirmé : {erreur}", file=sys.stderr)
+                    print(f"{cible} non confirmé : {erreur}", file=sys.stderr)
                 else:
-                    print(f"{NOM_PROFIL_ARRET} acquitté par le STM32", file=sys.stderr)
+                    print(f"{cible} acquitté par le STM32", file=sys.stderr)
         finally:
             try:
                 if port_serie is not None:

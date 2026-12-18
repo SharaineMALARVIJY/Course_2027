@@ -142,6 +142,9 @@ class MesureDirection(EssaiRectiligne):
         if raison:
             response.message = raison
             return response
+        return self.preparer_passage(now, response)
+
+    def preparer_passage(self, now, response):
         self.offset = self.passages[0]
         if self.profil['parametres'][self.champ] != self.offset:
             if not self.modifier_profil.service_is_ready():
@@ -154,10 +157,12 @@ class MesureDirection(EssaiRectiligne):
         response.message = f'{self.sens}, {self.phase}, offset {self.offset:+.1f}°. Immobilité pendant le biais.'
         return response
 
-    def demander_profil(self, modifications, now):
+    def demander_profil(self, modifications, now, temporaire=None):
         self.parametres_attendus = dict(self.profil['parametres'], **modifications)
         parametres = [Parameter(champ, value=valeur).to_parameter_msg()
                       for champ, valeur in modifications.items()]
+        if temporaire is not None:
+            parametres.append(Parameter('profil_temporaire', value=temporaire).to_parameter_msg())
         self.requete = self.modifier_profil.call_async(
             SetParametersAtomically.Request(parameters=parametres)
         )
@@ -168,7 +173,7 @@ class MesureDirection(EssaiRectiligne):
         if self.requete.done():
             reponse = self.requete.result()
             if reponse is None or not reponse.result.successful:
-                self.get_logger().error('Mise à jour de l’offset refusée par le bridge')
+                self.get_logger().error('Mise à jour du profil refusée par le bridge')
                 self.etat = 'termine'
                 return
             if (self.profil and self.profil['id'] != self.profil_essai['id']

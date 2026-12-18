@@ -19,7 +19,7 @@ ASSERVISSEMENT_DEFAUT = {
     'anticipation_facteur': 0.16,
     'integrale_max_avant': 1.0,
     'integrale_max_arriere': 0.30,
-    'frein': -1.0,
+    'frein': 1.0,
 }
 OFFSETS_DIRECTION = ('direction_offset_avant_deg', 'direction_offset_arriere_deg')
 
@@ -33,16 +33,21 @@ PROFIL_DEFAUT = {
     'ti_avant': 0.4,
     'ti_arriere': 0.2,
     'direction_centre_deg': 0,
-    'direction_offset_avant_deg': -3,
-    'direction_offset_arriere_deg': -3,
+    'angle_max_gauche_deg': 25.0,
+    'angle_max_droite_deg': -25.0,
+    'direction_offset_avant_deg': -2.5,
+    'direction_offset_arriere_deg': -8.1,
     'direction_gauche_deg': 30,
     'direction_droite_deg': -30,
     'watchdog_ms': 2000,
     'fourche_filtre_us': 20,
     'sonar_actif': False,
     'telemetrie_debug': False,
-    'vitesse_max_avant_m_s': 4.0,
-    'vitesse_max_arriere_m_s': 2.0,
+    'pwm_min_av_us': 1545,
+    'pwm_max_av_us': 1850,
+    'pwm_min_ar_us': 1370,
+    'pwm_max_ar_us': 1065,
+    'pwm_seuil_armement_ar_us': 1425,
     **ASSERVISSEMENT_DEFAUT,
 }
 
@@ -73,6 +78,15 @@ def charger_profil(nom_profil):
     fichier = chemin_profil(nom_profil)
     parametres = parameter_dict_from_yaml_file(str(fichier), target_nodes=['bridge_stm32'])
     valeurs = {nom: Parameter.from_parameter_msg(champ).value for nom, champ in parametres.items()}
+    if 'angle_max_deg' in valeurs:
+        amplitude = valeurs['angle_max_deg']
+        if type(amplitude) not in (int, float) or not 0 < amplitude <= 90:
+            raise ValueError(f'Ancien angle maximal invalide dans {fichier}')
+        valeurs.setdefault('angle_max_gauche_deg', float(amplitude))
+        valeurs.setdefault('angle_max_droite_deg', -float(amplitude))
+    for champ in ('angle_max_gauche_deg', 'angle_max_droite_deg'):
+        if type(valeurs.get(champ)) is int:
+            valeurs[champ] = float(valeurs[champ])
     # Compléter les champs directionnels des anciens fichiers YAML.
     for ancien, champs in (
         ('direction_offset_deg', OFFSETS_DIRECTION),

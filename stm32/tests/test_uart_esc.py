@@ -1,0 +1,88 @@
+"""Tester les trames du bridge et le décodeur C sur l'hôte sans ROS ni carte."""
+import math
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import textwrap
+import time
+from unittest.mock import Mock
+
+import yaml
+
+root = Path(__file__).resolve().parents[1]
+low = root.parent / 'src/low_level'
+core = root / 'CoVAPSy_UART_asservissement_vitesse_imu/Core'
+src = (core / 'Src/main.c').read_text()
+bridge = (low / 'low_level/bridge_stm32.py').read_text()
+profil = (low / 'low_level/modules/profil.py').read_text()
+
+
+def section(source, debut, fin):
+    i = source.index(debut)
+    return textwrap.dedent(source[i:source.index(fin, i)])
+
+
+# Charger uniquement les méthodes de conversion, sans les imports ROS.
+exec(section(profil, 'ECHELLE_PROFIL =', 'def chemin_profil'))
+exec(section(bridge, 'CHAMPS_UART =', 'LECTURE_MAX_OCTETS'))
+exec(section(bridge, '    def _envoyer_profil', '    def _verifier_reponse_profil'))
+exec(section(bridge, '    def _decoder_trame_stm32', '    def _publier_mesure'))
+PROFIL_ATTENTE_S = 1
+REPONSES_PROFIL = {b'invalide': 'invalide'}
+node = Mock(_arret=True, _profil_id=99999998)
+node._ecrire_trame.return_value = None
+
+code = '''
+#include "esc.h"
+#include <string.h>
+#include <stdio.h>
+#define VAR_0 1480
+#define FOURCHE_FILTRE_MAX_US 100
+''' + section(src, '#define UART_TRAME_MAX', '#define PROFIL_ASSERVISSEMENT_DEFAUT') + section(
+    src, 'static int32_t lire_chiffres(const uint8_t *octets, uint8_t longueur)\n{',
+    '// Vérifier le format') + '''
+int main(int argc, char **argv) {
+    if (argc != 2 || strlen(argv[1]) > UART_TRAME_MAX) return 2;
+    char *champ = argv[1] + 2;
+    int32_t valeur;
+    Profil p = {0};
+    for (int i = 0; i < 8; ++i) {
+        if (!lire_champ_profil(&champ, &valeur)) return 3;
+        if (i == 1) p.kp_avant = valeur / 1e6f;
+        if (i == 2) p.ti_avant = valeur / 1e6f;
+    }
+    if (!lire_options_profil(champ, &p)) return 1;
+    printf("%.6f %d", p.frein, (int)p.pwm_max_ar_us);
+}
+'''
+with tempfile.TemporaryDirectory() as tmp:
+    exe = tmp + '/uart'
+    subprocess.run(['cc', '-I', core / 'Inc', '-x', 'c', '-', '-o', exe],
+                   input=code, text=True, check=True)
+    for name in ('default_stm32', 'sorbonne1'):
+        data = yaml.safe_load((low / f'config/{name}.yaml').read_text())
+        profile = data['bridge_stm32']['ros__parameters']
+        for k in (1., 5., .5):
+            assert _envoyer_profil(node, dict(profile, frein=k))
+            frame = node._ecrire_trame.call_args.args[0].decode().rstrip()
+            assert subprocess.check_output([exe, frame]).decode() == f'{k:.6f} 1065'
+        for bad in (frame.replace('pwm3', 'pwm2'), frame.replace(',1425,', ',1430,'),
+                    frame.replace(',1425,', ',1369,'), frame.replace(',500000,', ',5000001,'), frame.rsplit(',', 1)[0],
+                    frame.replace('1370,1065', '1370,1371'), frame.replace(',500000,', ',-500000,')):
+            assert subprocess.run([exe, bad]).returncode == 1
+        for k in (0., -1., 5.000001):
+            assert not _envoyer_profil(node, dict(profile, frein=k))
+        for seuil in (1369, 1430, 1431, 1480, 1425.0):
+            assert not _envoyer_profil(node, dict(profile, pwm_seuil_armement_ar_us=seuil))
+        assert _envoyer_profil(node, dict(profile, pwm_seuil_armement_ar_us=1429))
+        assert b'pwm3,1545,1850,1370,1065,1429,' in node._ecrire_trame.call_args.args[0]
+        print(name, 'OK')
+
+node._arret = False
+base = b't,-300,8200,0,0,0,16384,0,0,0,1,0,0,0'
+_decoder_trame_stm32(node, base)
+assert 'debug' not in node._derniere_mesure[1]
+_decoder_trame_stm32(node, base + b',7,100,0,100,0,-300,1576,8,0,0')
+assert node._derniere_mesure[1]['debug'] == (7, 100, 0, 100, 0, -300, 1576, 8, 0, 0)
+print('Télémétrie et diagnostic OK')

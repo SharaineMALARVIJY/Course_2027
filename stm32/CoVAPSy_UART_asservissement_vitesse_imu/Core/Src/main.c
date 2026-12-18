@@ -18,6 +18,7 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
+#include "esc.h"
 #include "adc.h"
 #include "i2c.h"
 #include "tim.h"
@@ -46,26 +47,20 @@
 /* USER CODE BEGIN PD */
 #define DISTANCE_1_TOUR_AXE_TRANSMISSION_MM 79
 #define PROFIL_VALIDITE_MS 700U
-#define PROFIL_NOM_MAX 16
-#define UART_TRAME_MAX 192
+#define UART_TRAME_MAX 224
 #define COMMANDE_VITESSE_OFFSET 4000
-#define VITESSE_MAX_AVANT_UART_MM_S (99999 - COMMANDE_VITESSE_OFFSET)
-#define VITESSE_MAX_ARRIERE_UART_MM_S COMMANDE_VITESSE_OFFSET
 #define COMMANDE_LONGUEUR 10
 #define COMMANDE_FILE_TAILLE 8
 #define AFFICHAGE 1
 #define TELEMETRIE_PERIODE_MS 25U // 40 Hz, independamment de la publication ROS.
-#define ESC_CONTROLE_S 0.020f
 #define ESC_PWM_MIN_US 1000U
 #define ESC_PWM_MAX_US 2000U
-#define ESC_FREIN_MIN_MS 40U
-#define ESC_NEUTRE_ARMEMENT_MS 200U
-#define ESC_REARMEMENT_AVANT_MS 40U
 #define PROFIL_MICRO 1000000
 #define PROFIL_ASSERVISSEMENT_DEFAUT \
 	.anticipation_max = 0.04f, .anticipation_facteur = 0.16f, \
 	.integrale_max_avant = 1.0f, .integrale_max_arriere = 0.30f, \
-	.vitesse_max_avant_mm_s = 4000, .vitesse_max_arriere_mm_s = 2000, .frein = -1.0f
+	.pwm_min_av_us = VAR_MIN_AV, .pwm_max_av_us = VAR_MAX_AV, \
+	.pwm_min_ar_us = VAR_MIN_AR, .pwm_max_ar_us = VAR_MAX_AR, .pwm_seuil_armement_ar_us = 1425, .frein = 1.0f
 #define SENS_FOND_IMU_MS 250U
 #define FOURCHE_FILTRE_DEFAUT_US 20 // Parasites mesurés à l’arrêt : 3 à 7 µs.
 #define FOURCHE_FILTRE_MAX_US 100
@@ -122,17 +117,33 @@
 //#define VAR_MIN_AV 1460
 //#define VAR_MIN_AR 1580
 
-//voitureemile
-#define DIR_TYPE 'H' //HERKULEX
+// #defaultsorbonne — profil embarqué aligné sur default_stm32.yaml
+#define DIR_TYPE 'H' // HERKULEX
 #define MOT1 0xFE
-#define DIR_MILIEU 5
-#define DIR_GAUCHE 35
-#define DIR_DROITE -25
-#define ANGLE_MAX 25
-#define VAR_0 1480 //La plupart des variateurs sont a 1
-#define VAR_MAX_AV 1850
+#define DIR_MILIEU 0
+#define DIR_GAUCHE 30
+#define DIR_DROITE -30
+#define DIR_OFFSET_AV_DDEG -25
+#define DIR_OFFSET_AR_DDEG -81
+#define ANGLE_MAX_GAUCHE_DDEG 250
+#define ANGLE_MAX_DROITE_DDEG -250
+#define VAR_0 1480
 #define VAR_MIN_AV 1545
+#define VAR_MAX_AV 1850
 #define VAR_MIN_AR 1370
+#define VAR_MAX_AR 1065 // Ancienne pleine échelle arrière : 1370 - (1850 - 1545)
+
+//voitureemile
+//#define DIR_TYPE 'H' //HERKULEX
+//#define MOT1 0xFE
+//#define DIR_MILIEU 5
+//#define DIR_GAUCHE 35
+//#define DIR_DROITE -25
+//#define ANGLE_MAX 25
+//#define VAR_0 1480 //La plupart des variateurs sont a 1
+//#define VAR_MAX_AV 1850
+//#define VAR_MIN_AV 1545
+//#define VAR_MIN_AR 1370
 
 
 //voituresorbonne1
@@ -217,25 +228,6 @@
 /* Private variables ---------------------------------------------------------*/
 
 /* USER CODE BEGIN PV */
-typedef struct {
-	char nom[PROFIL_NOM_MAX + 1];
-	float kp_avant, kp_arriere;
-	float ti_avant, ti_arriere;
-	float anticipation_max, anticipation_facteur;
-	float integrale_max_avant, integrale_max_arriere;
-	int32_t vitesse_max_avant_mm_s, vitesse_max_arriere_mm_s;
-	float frein;
-	int32_t centre;
-	int32_t offset_avant_ddeg;
-	int32_t offset_arriere_ddeg;
-	int32_t gauche;
-	int32_t droite;
-	uint32_t watchdog_ms;
-	int32_t fourche_filtre_us;
-	uint8_t sonar_actif;
-	uint8_t telemetrie_debug;
-} Profil;
-
 // Profil de démarrage utilisé jusqu’à la première configuration acceptée.
 // Garder les valeurs alignées sur config/default_stm32.yaml dans low_level.
 static Profil profil = {
@@ -244,11 +236,13 @@ static Profil profil = {
 	.kp_arriere = 0.050f,
 	.ti_avant = 0.400f,
 	.ti_arriere = 0.200f,
-	.centre = 0,
-	.offset_avant_ddeg = -35,
-	.offset_arriere_ddeg = -75,
-	.gauche = DIR_GAUCHE - DIR_MILIEU,
-	.droite = DIR_DROITE - DIR_MILIEU,
+	.centre = DIR_MILIEU,
+	.angle_max_gauche_ddeg = ANGLE_MAX_GAUCHE_DDEG,
+	.angle_max_droite_ddeg = ANGLE_MAX_DROITE_DDEG,
+	.offset_avant_ddeg = DIR_OFFSET_AV_DDEG,
+	.offset_arriere_ddeg = DIR_OFFSET_AR_DDEG,
+	.gauche = DIR_GAUCHE,
+	.droite = DIR_DROITE,
 	.watchdog_ms = 1000U,
 	.fourche_filtre_us = FOURCHE_FILTRE_DEFAUT_US,
 	.sonar_actif = 0,
@@ -277,10 +271,10 @@ volatile float vitesse_mesuree_m_s = 0;
 volatile float vitesse_consigne_m_s = 0;
 static volatile int32_t vitesse_consigne_mm_s;
 volatile int32_t vitesse_mesuree_mm_s = 0;
-static volatile int32_t direction_consigne_deg;
+static volatile int32_t direction_consigne_ddeg;
 float echelon_consigne_m_s = 2;
 float echelon_commande = 0.0;
-volatile float commande;
+
 static volatile uint8_t front_fourche;
 static volatile uint32_t dernier_front_fourche_us;
 static volatile uint32_t intervalle_fourche_us;
@@ -296,20 +290,9 @@ static volatile int8_t sens_repli_esc;
 static volatile uint8_t transition_sens_esc;
 static volatile uint8_t reprise_fourche_esc;
 static volatile uint32_t premier_front_reprise_esc;
-static volatile float integrale_pi;
-typedef enum {
-	ESC_NEUTRE,
-	ESC_AVANT,
-	ESC_FREIN_AVANT,
-	ESC_ARMEMENT_ARRIERE,
-	ESC_ARRIERE,
-	ESC_ATTENTE_AVANT,
-	ESC_ATTENTE_ARRIERE,
-	ESC_ATTENTE_REARMEMENT,
-	ESC_REARMEMENT_AVANT
-} EtatEsc;
-
-static volatile EtatEsc etat_esc = ESC_NEUTRE;
+static Esc esc; // Écrit par TIM6, lu sous section critique dans la boucle principale.
+static volatile uint8_t direction_prete;
+static volatile uint8_t indicateurs_esc;
 #ifdef DEBUG
 // Lisibles par ST-LINK, sans changer le protocole UART.
 static uint8_t commande_a_mesurer;
@@ -320,7 +303,7 @@ static volatile uint32_t delai_commandes_ms[3]; // nombre, minimum, maximum
 /* Private function prototypes -----------------------------------------------*/
 void SystemClock_Config(void);
 /* USER CODE BEGIN PFP */
-void cmd_vitesse_0_1(float commande_0_1);
+
 static void traiter_commandes_uart(void);
 /* USER CODE END PFP */
 
@@ -668,14 +651,17 @@ static uint8_t preparer_vue_ecran(VueEcran vue, char lignes[5][32],
 	static const char *const noms_esc[] = {
 		[ESC_NEUTRE] = "Neutre", [ESC_AVANT] = "Avant", [ESC_FREIN_AVANT] = "Frein",
 		[ESC_ARMEMENT_ARRIERE] = "Armement AR", [ESC_ARRIERE] = "Arriere",
-		[ESC_ATTENTE_AVANT] = "Attente AV", [ESC_ATTENTE_ARRIERE] = "Attente AR",
-		[ESC_ATTENTE_REARMEMENT] = "Attente arret", [ESC_REARMEMENT_AVANT] = "Rearmer AV"
+		[ESC_INITIALISATION] = "Init", [ESC_DESARMEMENT] = "Desarmement",
+		[ESC_FREIN_ARRIERE] = "Frein AR"
 	};
 	// Figé pour toutes les bandes d’un même rafraîchissement.
 	memset(lignes, 0, 5 * sizeof lignes[0]);
 	switch (vue) {
 	case ECRAN_PRINCIPAL: {
-		EtatEsc etat = etat_esc;
+		uint32_t primask = __get_PRIMASK();
+		__disable_irq();
+		EtatEsc etat = esc.etat;
+		__set_PRIMASK(primask);
 		snprintf(lignes[0], sizeof lignes[0], "%s", profil.nom);
 		formater_milli(lignes[1], sizeof lignes[1], "Vit : ", mesure->vitesse, "m/s");
 		formater_milli(lignes[2], sizeof lignes[2], "Cible : ", vitesse_consigne_mm_s * commande_active, "m/s");
@@ -703,10 +689,10 @@ static uint8_t preparer_vue_ecran(VueEcran vue, char lignes[5][32],
 	case ECRAN_ASSERVISSEMENT: {
 		uint32_t primask = __get_PRIMASK();
 		__disable_irq();
-		EtatEsc etat = etat_esc;
-		float sortie = commande, integrale = integrale_pi;
+		EtatEsc etat = esc.etat;
+		float sortie = esc.q, integrale = esc.integrale;
 		uint32_t pwm = __HAL_TIM_GET_COMPARE(&htim1, TIM_CHANNEL_1);
-		int32_t cible = commande_active ? vitesse_consigne_mm_s : 0;
+		float erreur = esc.cible - esc.vitesse;
 		__set_PRIMASK(primask);
 		snprintf(lignes[0], sizeof lignes[0], "Asservissement");
 		snprintf(lignes[1], sizeof lignes[1], "Etat: %s", noms_esc[etat]);
@@ -714,14 +700,15 @@ static uint8_t preparer_vue_ecran(VueEcran vue, char lignes[5][32],
 		snprintf(lignes[2], sizeof lignes[2], "Cmd=%s%ld.%02ld %luus",
 		         sortie < 0.0f ? "-" : "", commande_centiemes / 100, commande_centiemes % 100,
 		         (unsigned long)pwm);
-		if (etat != ESC_AVANT && etat != ESC_ARRIERE) {
+		if (etat != ESC_AVANT && etat != ESC_ARRIERE &&
+		    etat != ESC_FREIN_AVANT && etat != ESC_FREIN_ARRIERE) {
 			snprintf(lignes[3], sizeof lignes[3], "Err: PI inactif");
 			snprintf(lignes[4], sizeof lignes[4], "I/borne: PI inactif");
 			break;
 		}
-		int32_t cible_abs = cible < 0 ? -cible : cible;
-		float borne_i = etat == ESC_ARRIERE ? profil.integrale_max_arriere : profil.integrale_max_avant;
-		formater_milli(lignes[3], sizeof lignes[3], "Err: ", cible_abs - mesure->magnitude, "m/s");
+		int arriere = etat == ESC_ARRIERE || etat == ESC_FREIN_ARRIERE;
+		float borne_i = arriere ? profil.integrale_max_arriere : profil.integrale_max_avant;
+		formater_milli(lignes[3], sizeof lignes[3], "Err: ", lroundf(erreur * 1000.0f), "m/s");
 		formater_milli(lignes[4], sizeof lignes[4], "I/borne: ", lroundf(integrale * 1000.0f), "");
 		size_t longueur_i = strlen(lignes[4]);
 		formater_milli(lignes[4] + longueur_i, sizeof lignes[4] - longueur_i, "/",
@@ -752,7 +739,7 @@ static uint8_t preparer_vue_ecran(VueEcran vue, char lignes[5][32],
 	case ECRAN_SECURITE:
 		snprintf(lignes[0], sizeof lignes[0], "ESC / Securite");
 		snprintf(lignes[1], sizeof lignes[1], "Watchdog: %lu ms", (unsigned long)profil.watchdog_ms);
-		formater_milli(lignes[2], sizeof lignes[2], "Cmd frein: ", lroundf(profil.frein * 1000.0f), "");
+		formater_milli(lignes[2], sizeof lignes[2], "K frein: ", lroundf(profil.frein * 1000.0f), "");
 		snprintf(lignes[3], sizeof lignes[3], "Frein min: %u ms", ESC_FREIN_MIN_MS);
 		snprintf(lignes[4], sizeof lignes[4], "Filtre fourche: %ldus", (long)profil.fourche_filtre_us);
 		break;
@@ -934,13 +921,17 @@ int main(void)
 	// Mesurer la durée basse avant de retenir un front de la fourche.
 	__HAL_TIM_SET_CAPTUREPOLARITY(&htim2, TIM_CHANNEL_1, TIM_INPUTCHANNELPOLARITY_BOTHEDGE);
 	HAL_TIM_IC_Start_IT(&htim2, TIM_CHANNEL_1);
-	cmd_vitesse_0_1(0);
+	__HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, VAR_0);
+	HAL_TIM_GenerateEvent(&htim1, TIM_EVENTSOURCE_UPDATE);
 	HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_1);
+	esc.debut_ms = HAL_GetTick();
 	__HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_4, DIR_MILIEU);
     HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_4);
 
 	vitesse_consigne_m_s = 0.0;
-	direction_consigne_deg = 0;
+	direction_consigne_ddeg = 0;
+	// Compter le neutre dès le premier PWM, pendant le démarrage de l’IMU.
+	HAL_TIM_Base_Start_IT(&htim6);
 	buzzer_start();
 
 
@@ -990,7 +981,7 @@ int main(void)
   HAL_DBGMCU_EnableDBGSleepMode();
 #endif
   HAL_UART_Receive_IT(&huart2, &caractere_recu, 1);
-  HAL_TIM_Base_Start_IT(&htim6);
+  direction_prete = 1;
   uint32_t debut = HAL_GetTick();
   uint32_t derniere_config_imu = debut - IMU_CONFIG_PERIODE_MS;
   uint32_t derniere_batterie = debut - BATTERIE_PERIODE_MS;
@@ -1057,14 +1048,9 @@ int main(void)
 			uint32_t age_front = __HAL_TIM_GET_COUNTER(&htim2) - dernier_front_fourche_us;
 			int8_t sens_esc = sens_repli_esc;
 			uint8_t transition_esc = transition_sens_esc;
-			// Lire les trois valeurs ensemble sans formater de diagnostic en mode normal.
-			EtatEsc etat = ESC_NEUTRE;
-			float sortie = 0.0f, integrale = 0.0f;
-			if (profil.telemetrie_debug) {
-				etat = etat_esc;
-				sortie = commande;
-				integrale = integrale_pi;
-			}
+			// Instantané cohérent du dernier cycle de propulsion.
+			Esc diagnostic = esc;
+			unsigned flags = indicateurs_esc;
 			// Les deux fronts doivent appartenir au nouvel engagement ESC.
 			uint8_t nouvelle_paire = !reprise_fourche_esc ||
 			                         fronts - premier_front_reprise_esc >= 2U;
@@ -1096,7 +1082,7 @@ int main(void)
 			};
 			// L’IRQ possède ce tampon jusqu’à la fin du TX. Une nouvelle trame
 			// ne peut l’écraser qu’après la fin ou l’abandon du transfert précédent.
-			static char trame[160];
+			static char trame[224];
 			if (huart2.gState != HAL_UART_STATE_READY)
 				HAL_UART_AbortTransmit(&huart2); // La trame précédente avait un créneau entier.
 			int longueur = snprintf(trame, sizeof trame,
@@ -1113,8 +1099,12 @@ int main(void)
 					// Remplacer le CRLF par le suffixe de diagnostic et son CRLF.
 					longueur -= 2;
 					int suffixe = snprintf(trame + longueur, sizeof trame - longueur,
-					                       ",%u,%ld,%ld\r\n", (unsigned int)etat,
-					                       lroundf(sortie * 1000.0f), lroundf(integrale * 1000.0f));
+					                       ",%u,%ld,%ld,%ld,%ld,%ld,%u,%u,%u,%u\r\n",
+					       (unsigned)diagnostic.etat, lroundf(diagnostic.q * 1000),
+					       lroundf(diagnostic.integrale * 1000), lroundf(diagnostic.u * 1000),
+					       lroundf(diagnostic.cible * 1000), lroundf(diagnostic.vitesse * 1000),
+					       (unsigned)diagnostic.pwm_us, flags,
+					       (unsigned)diagnostic.frein_ms, (unsigned)diagnostic.neutre_ms);
 					longueur = suffixe > 0 ? longueur + suffixe : 0;
 				}
 				if (longueur > 0 && longueur < (int)sizeof trame &&
@@ -1331,12 +1321,12 @@ static uint8_t nom_profil_valide(const char *nom)
 	return 1;
 }
 
-// Les anciens profils conservent les réglages de démarrage de l’asservissement.
+// Le coefficient positif et les seuils requièrent un profil pwm3.
 static uint8_t lire_options_profil(char *nom, Profil *candidat)
 {
 	char *champ = strchr(nom, ',');
 	if (champ == NULL)
-		return nom_profil_valide(nom);
+		return 0;
 	*champ++ = '\0';
 	size_t longueur = strlen(champ);
 	if (!nom_profil_valide(nom) || longueur == 0 || champ[longueur - 1] == ',')
@@ -1345,8 +1335,6 @@ static uint8_t lire_options_profil(char *nom, Profil *candidat)
 	if (!lire_champ_profil(&champ, &sonar) || sonar < 0 || sonar > 1)
 		return 0;
 	candidat->sonar_actif = sonar;
-	if (*champ == '\0')
-		return 1;
 
 	int32_t gain, anticipation_max, anticipation_facteur, integrale_av, integrale_ar;
 	// Les deux anciens champs de limite de traction restent réservés sur l'UART.
@@ -1360,11 +1348,10 @@ static uint8_t lire_options_profil(char *nom, Profil *candidat)
 	if (gain <= 0 || anticipation_facteur < 0 || anticipation_max < 0 || anticipation_max > PROFIL_MICRO ||
 	    integrale_av < 0 || integrale_av > PROFIL_MICRO || integrale_ar < 0 || integrale_ar > PROFIL_MICRO ||
 	    reserve_av < 0 || reserve_av > PROFIL_MICRO || reserve_ar < 0 || reserve_ar > PROFIL_MICRO ||
-	    frein < -PROFIL_MICRO || frein > 0)
+	    frein <= 0 || frein > 5 * PROFIL_MICRO)
 		return 0;
 
-	// Les champs ajoutés en fin de trame gardent leur défaut avec un ancien bridge.
-	if (*champ != '\0') {
+	{
 		int32_t offset_arriere_deg;
 		if (!lire_champ_profil(&champ, &offset_arriere_deg) ||
 		    offset_arriere_deg < -25 || offset_arriere_deg > 25)
@@ -1376,44 +1363,46 @@ static uint8_t lire_options_profil(char *nom, Profil *candidat)
 	     candidat->fourche_filtre_us < 1 || candidat->fourche_filtre_us > FOURCHE_FILTRE_MAX_US))
 		return 0;
 
-	if (*champ != '\0' &&
-	    (!lire_champ_profil(&champ, &candidat->vitesse_max_avant_mm_s) ||
-	     !lire_champ_profil(&champ, &candidat->vitesse_max_arriere_mm_s) ||
-	     candidat->vitesse_max_avant_mm_s < 1 ||
-	     candidat->vitesse_max_avant_mm_s > VITESSE_MAX_AVANT_UART_MM_S ||
-	     candidat->vitesse_max_arriere_mm_s < 1 ||
-	     candidat->vitesse_max_arriere_mm_s > VITESSE_MAX_ARRIERE_UART_MM_S))
-		return 0;
-
-	// Avec un bridge récent, la paire en dixièmes remplace les offsets historiques.
-	if (*champ != '\0' &&
-	    (!lire_champ_profil(&champ, &candidat->offset_avant_ddeg) ||
-	     !lire_champ_profil(&champ, &candidat->offset_arriere_ddeg) ||
-	     candidat->offset_avant_ddeg < -250 || candidat->offset_avant_ddeg > 250 ||
-	     candidat->offset_arriere_ddeg < -250 || candidat->offset_arriere_ddeg > 250))
-		return 0;
-
-	if (*champ != '\0') {
-		int32_t debug;
-		if (!lire_champ_profil(&champ, &debug) || debug < 0 || debug > 1)
+	{
+		if (strncmp(champ, "pwm3,", 5) != 0)
 			return 0;
-		candidat->telemetrie_debug = debug;
+		champ += 5;
+		if (!lire_champ_profil(&champ, &candidat->pwm_min_av_us) ||
+		    !lire_champ_profil(&champ, &candidat->pwm_max_av_us) ||
+		    !lire_champ_profil(&champ, &candidat->pwm_min_ar_us) ||
+		    !lire_champ_profil(&champ, &candidat->pwm_max_ar_us) ||
+		    !lire_champ_profil(&champ, &candidat->pwm_seuil_armement_ar_us) ||
+		    candidat->pwm_seuil_armement_ar_us < candidat->pwm_min_ar_us ||
+		    candidat->pwm_seuil_armement_ar_us > ESC_SEUIL_ARMEMENT_MAX_US ||
+		    candidat->pwm_max_ar_us < (int32_t)ESC_PWM_MIN_US ||
+		    candidat->pwm_max_ar_us >= candidat->pwm_min_ar_us ||
+		    candidat->pwm_min_ar_us >= VAR_0 || candidat->pwm_min_av_us <= VAR_0 ||
+		    candidat->pwm_min_av_us >= candidat->pwm_max_av_us ||
+		    candidat->pwm_max_av_us > (int32_t)ESC_PWM_MAX_US)
+			return 0;
 	}
 
-	// Les nouvelles trames donnent les gains arrière. Les anciennes donnent un multiplicateur.
-	if (*champ != '\0') {
-		int32_t kp_arriere, ti_arriere;
-		if (!lire_champ_profil(&champ, &kp_arriere) || !lire_champ_profil(&champ, &ti_arriere) ||
-		    *champ != '\0' || kp_arriere < 0 || kp_arriere > PROFIL_MICRO ||
-		    ti_arriere < 50000 || ti_arriere > 10000000 ||
-		    candidat->kp_avant < 0.0f || candidat->kp_avant > 1.0f ||
-		    candidat->ti_avant < 0.05f || candidat->ti_avant > 10.0f)
-			return 0;
-		candidat->kp_arriere = kp_arriere / (float)PROFIL_MICRO;
-		candidat->ti_arriere = ti_arriere / (float)PROFIL_MICRO;
-	} else {
-		candidat->ti_arriere = candidat->ti_avant / (gain / (float)PROFIL_MICRO);
-	}
+	// Le profil pwm3 doit être complet avant application, y compris les gains.
+	int32_t debug, kp_arriere, ti_arriere, gauche, droite;
+	if (!lire_champ_profil(&champ, &candidat->offset_avant_ddeg) ||
+	    !lire_champ_profil(&champ, &candidat->offset_arriere_ddeg) ||
+	    !lire_champ_profil(&champ, &debug) ||
+	    !lire_champ_profil(&champ, &kp_arriere) || !lire_champ_profil(&champ, &ti_arriere) ||
+	    !lire_champ_profil(&champ, &gauche) || !lire_champ_profil(&champ, &droite) ||
+	    *champ != '\0' || debug < 0 || debug > 1 ||
+	    candidat->offset_avant_ddeg < -250 || candidat->offset_avant_ddeg > 250 ||
+	    candidat->offset_arriere_ddeg < -250 || candidat->offset_arriere_ddeg > 250 ||
+	    kp_arriere < 0 || kp_arriere > PROFIL_MICRO ||
+	    ti_arriere < 50000 || ti_arriere > 10000000 ||
+	    candidat->kp_avant < 0.0f || candidat->kp_avant > 1.0f ||
+	    candidat->ti_avant < 0.05f || candidat->ti_avant > 10.0f ||
+	    gauche < 1 || gauche > 900 || droite > -1 || droite < -900)
+		return 0;
+	candidat->telemetrie_debug = debug;
+	candidat->angle_max_gauche_ddeg = gauche;
+	candidat->angle_max_droite_ddeg = droite;
+	candidat->kp_arriere = kp_arriere / (float)PROFIL_MICRO;
+	candidat->ti_arriere = ti_arriere / (float)PROFIL_MICRO;
 	candidat->anticipation_max = anticipation_max / (float)PROFIL_MICRO;
 	candidat->anticipation_facteur = anticipation_facteur / (float)PROFIL_MICRO;
 	candidat->integrale_max_avant = integrale_av / (float)PROFIL_MICRO;
@@ -1439,13 +1428,15 @@ static void traiter_profil(TrameCommande *trame)
 	    lire_champ_profil(&champ, &centre) && lire_champ_profil(&champ, &offset) &&
 	    lire_champ_profil(&champ, &gauche) && lire_champ_profil(&champ, &droite) &&
 	    lire_champ_profil(&champ, &watchdog) &&
-	    ti > 0 && watchdog >= 0 && offset >= -25 && offset <= 25) {
+	    ti > 0 && watchdog >= 100 && watchdog <= 10000 && offset >= -25 && offset <= 25) {
 		Profil candidat = {
 			.kp_avant = kp / (float)PROFIL_MICRO,
 			.kp_arriere = kp / (float)PROFIL_MICRO,
 			.ti_avant = ti / (float)PROFIL_MICRO,
 			.ti_arriere = ti / (2.0f * PROFIL_MICRO),
 			.centre = centre,
+			.angle_max_gauche_ddeg = ANGLE_MAX_GAUCHE_DDEG,
+			.angle_max_droite_ddeg = ANGLE_MAX_DROITE_DDEG,
 			.offset_avant_ddeg = offset * 10,
 			.offset_arriere_ddeg = offset * 10,
 			.gauche = gauche,
@@ -1454,13 +1445,20 @@ static void traiter_profil(TrameCommande *trame)
 			.fourche_filtre_us = FOURCHE_FILTRE_DEFAUT_US,
 			PROFIL_ASSERVISSEMENT_DEFAUT,
 		};
-		if (!lire_options_profil(champ, &candidat))
+		if (!lire_options_profil(champ, &candidat) ||
+		    candidat.centre <= candidat.droite || candidat.centre >= candidat.gauche ||
+		    candidat.droite < -30 || candidat.gauche > 30 ||
+		    candidat.angle_max_gauche_ddeg + candidat.offset_avant_ddeg <= 0 ||
+		    candidat.angle_max_gauche_ddeg + candidat.offset_arriere_ddeg <= 0 ||
+		    candidat.angle_max_droite_ddeg + candidat.offset_avant_ddeg >= 0 ||
+		    candidat.angle_max_droite_ddeg + candidat.offset_arriere_ddeg >= 0)
 			goto repondre;
 		strcpy(candidat.nom, champ);
 
 		uint32_t primask = __get_PRIMASK();
 		__disable_irq();
-		if (vitesse_mesuree_mm_s == 0 &&
+		if ((esc.etat == ESC_NEUTRE || esc.etat == ESC_INITIALISATION) &&
+		    vitesse_mesuree_mm_s == 0 &&
 		    __HAL_TIM_GET_COMPARE(&htim1, TIM_CHANNEL_1) == VAR_0 &&
 		    (!commande_active || vitesse_consigne_mm_s == 0)) {
 			profil = candidat;
@@ -1511,23 +1509,26 @@ static void traiter_commandes_uart(void)
 			traiter_profil(&trame);
 			continue;
 		}
-		if (trame.longueur != COMMANDE_LONGUEUR ||
-		    trame.octets[0] != 'v' || trame.octets[6] != 'd')
+		// d : ancienne consigne entière, a : angle véhicule en dixièmes.
+		if (trame.longueur < COMMANDE_LONGUEUR || trame.octets[0] != 'v')
+			continue;
+		char mode = trame.octets[6];
+		if (mode != 'd' && mode != 'a')
+			continue;
+		if (trame.longueur != COMMANDE_LONGUEUR + (mode == 'a'))
 			continue;
 		int32_t vitesse = lire_chiffres(&trame.octets[1], 5);
-		int32_t direction = lire_chiffres(&trame.octets[7], 3);
+		int32_t direction = lire_chiffres(&trame.octets[7], trame.longueur - 7);
 		if (vitesse < 0 || direction < 0 ||
 		    HAL_GetTick() - trame.reception_ms >= profil.watchdog_ms)
 			continue;
 
 		vitesse -= COMMANDE_VITESSE_OFFSET;
-		if (vitesse > profil.vitesse_max_avant_mm_s)
-			vitesse = profil.vitesse_max_avant_mm_s;
-		if (vitesse < -profil.vitesse_max_arriere_mm_s)
-			vitesse = -profil.vitesse_max_arriere_mm_s;
+		if (mode == 'a' && direction > 1800)
+			continue;
 		__disable_irq();
 		vitesse_consigne_mm_s = vitesse;
-		direction_consigne_deg = direction - 90;
+		direction_consigne_ddeg = mode == 'a' ? direction - 900 : (direction - 90) * 10;
 		commande_reception_ms = trame.reception_ms;
 		commande_active = 1;
 #ifdef DEBUG
@@ -1535,28 +1536,6 @@ static void traiter_commandes_uart(void)
 #endif
 		__set_PRIMASK(primask);
 	}
-}
-
-
-void cmd_vitesse_0_1(float commande_0_1)
-{
-	uint32_t dc = VAR_0;
-	if (commande_0_1 == 0.0)
-	{
-		dc = VAR_0; //valeur vaoiture maxime (1500 sinon)
-	}
-	else if (commande_0_1 > 0.0)
-	{
-		dc = VAR_MIN_AV + commande_0_1*(VAR_MAX_AV-VAR_MIN_AV);//1560 puis 1800 1560 valeur voiture maxime  sinon)
-	}										//1555 puis 1720 1570 pour voitureMathis et Florian
-	else if (commande_0_1 < 0.0)
-	{
-		dc = VAR_MIN_AR + commande_0_1*(VAR_MAX_AV-VAR_MIN_AV);//valeur voiture maxime
-											// voiture Mathis et Florian (1430 et 1570)
-	}
-	dc = dc < ESC_PWM_MIN_US ? ESC_PWM_MIN_US : dc;
-	dc = dc > ESC_PWM_MAX_US ? ESC_PWM_MAX_US : dc;
-	__HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, dc);
 }
 
 
@@ -1621,149 +1600,47 @@ void HAL_TIM_IC_CaptureCallback(TIM_HandleTypeDef* htim)
 	vitesse_mesuree_mm_s = 1000 * vitesse_mesuree_m_s;
 }
 
-static void piloter_esc(float consigne, float mesure, uint8_t arret_confirme,
+static void piloter_esc(float consigne, float mesure, uint8_t arret,
                         uint8_t repos_fourche, uint32_t maintenant)
 {
-	static EtatEsc etat = ESC_NEUTRE;
-	static uint32_t debut_etat;
-	static float erreur_precedente;
-	// Un PWM négatif déjà émis peut avoir préparé le recul dans l’ESC.
-	static uint8_t recul_a_desarmer;
-	EtatEsc suivant = etat;
-	float sortie = 0.0f;
-
-	switch (etat) {
-	case ESC_NEUTRE:
-		if (consigne > 0.0f)
-			suivant = arret_confirme ? ESC_AVANT : ESC_ATTENTE_AVANT;
-		else if (consigne < 0.0f)
-			suivant = ESC_FREIN_AVANT;
-		break;
-	case ESC_AVANT:
-		if (consigne < 0.0f)
-			suivant = recul_a_desarmer ? ESC_ATTENTE_ARRIERE : ESC_FREIN_AVANT;
-		else if (consigne == 0.0f)
-			suivant = recul_a_desarmer ? ESC_ATTENTE_REARMEMENT : ESC_NEUTRE;
-		break;
-	case ESC_FREIN_AVANT:
-		// Une impulsion déjà émise peut avoir armé le variateur, même si Stop
-		// ou le watchdog interrompent le freinage avant les 40 ms.
-		if (consigne >= 0.0f) {
-			if (recul_a_desarmer)
-				suivant = arret_confirme ? ESC_ARMEMENT_ARRIERE : ESC_ATTENTE_ARRIERE;
-			else
-				suivant = consigne > 0.0f ? ESC_ATTENTE_AVANT : ESC_NEUTRE;
-		} else if (arret_confirme && maintenant - debut_etat >= ESC_FREIN_MIN_MS) {
-			suivant = ESC_ARMEMENT_ARRIERE;
-		}
-		break;
-	case ESC_ARMEMENT_ARRIERE:
-		// Le neutre reste continu malgré de nouvelles consignes. Un front
-		// impose un nouvel arrêt confirmé avant de reprendre les 200 ms.
-		if (!arret_confirme)
-			suivant = ESC_ATTENTE_ARRIERE;
-		else if (maintenant - debut_etat >= ESC_NEUTRE_ARMEMENT_MS)
-			suivant = ESC_ARRIERE;
-		break;
-	case ESC_ARRIERE:
-		if (consigne == 0.0f)
-			suivant = ESC_ATTENTE_REARMEMENT;
-		else if (consigne > 0.0f)
-			suivant = arret_confirme ? ESC_AVANT : ESC_ATTENTE_AVANT;
-		break;
-	case ESC_ATTENTE_AVANT:
-		if (consigne <= 0.0f) {
-			if (recul_a_desarmer)
-				suivant = consigne < 0.0f ? ESC_ARRIERE : ESC_ATTENTE_REARMEMENT;
-			else
-				suivant = consigne < 0.0f ? ESC_FREIN_AVANT : ESC_NEUTRE;
-		} else if (arret_confirme) {
-			suivant = ESC_AVANT;
-		}
-		break;
-	case ESC_ATTENTE_ARRIERE:
-		if (arret_confirme)
-			suivant = ESC_ARMEMENT_ARRIERE;
-		break;
-	case ESC_ATTENTE_REARMEMENT:
-		// Attendre l’arrêt optique avant d’envoyer une impulsion dans l’autre sens.
-		if (repos_fourche)
-			suivant = ESC_REARMEMENT_AVANT;
-		break;
-	case ESC_REARMEMENT_AVANT:
-		if (maintenant - debut_etat >= ESC_REARMEMENT_AVANT_MS) {
-			recul_a_desarmer = 0;
-			sens_traction = 1;
-			suivant = ESC_NEUTRE;
-		}
-		break;
-	}
-
-	// Le freinage et le neutre ne reprennent aucune mémoire du PI précédent.
-	if (suivant != etat || consigne == 0.0f || reinitialiser_pi) {
-		integrale_pi = 0.0f;
-		erreur_precedente = 0.0f;
+	if (reinitialiser_pi) {
+		esc.integrale = esc.erreur_precedente = 0;
 		reinitialiser_pi = 0;
 	}
-	if (suivant != etat) {
-		etat = suivant;
-		debut_etat = maintenant;
-	}
-
-	transition_sens_esc = etat == ESC_FREIN_AVANT || etat == ESC_ARMEMENT_ARRIERE ||
-	                      etat == ESC_ATTENTE_AVANT || etat == ESC_ATTENTE_ARRIERE ||
-	                      etat == ESC_ATTENTE_REARMEMENT || etat == ESC_REARMEMENT_AVANT;
-	// Garder le sens précédent à travers un zéro transitoire pendant l’inversion.
-	if (!transition_sens_esc && repos_fourche)
+	esc_cycle(&esc, &profil, VAR_0, maintenant, consigne, mesure, arret);
+	__HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, esc.pwm_us);
+	indicateurs_esc = esc.frein_memorise | (arret << 1) | (repos_fourche << 2) |
+	                  (commande_active << 3);
+	transition_sens_esc = esc.etat == ESC_INITIALISATION || esc.etat == ESC_DESARMEMENT ||
+	                      esc.etat == ESC_ARMEMENT_ARRIERE;
+	if (repos_fourche)
 		sens_repli_esc = 0;
-	if (etat == ESC_FREIN_AVANT) {
-		// Échelle dédiée : -1 reproduit le frein historique à 1000 µs.
-		sortie = profil.frein;
-		if (sortie < 0.0f)
-			recul_a_desarmer = 1;
-	} else if ((etat == ESC_AVANT && consigne > 0.0f) ||
-	           (etat == ESC_ARRIERE && consigne < 0.0f)) {
-		float borne_i = etat == ESC_ARRIERE ? profil.integrale_max_arriere : profil.integrale_max_avant;
-		float cible = fabsf(consigne);
-		float erreur = cible - mesure;
-		// Compenser une partie du seuil de traction, uniquement dans le sens engagé.
-		float anticipation = fminf(profil.anticipation_max, profil.anticipation_facteur * cible);
-		float kp = etat == ESC_ARRIERE ? profil.kp_arriere : profil.kp_avant;
-		float ti = etat == ESC_ARRIERE ? profil.ti_arriere : profil.ti_avant;
-		float commande_sans_integrale = kp * erreur + anticipation;
-		float increment = kp * ESC_CONTROLE_S / (2.0f * ti) * (erreur + erreur_precedente);
-		float integrale = integrale_pi;
-		float demande = commande_sans_integrale + integrale;
-		// Bloquer l’accumulation vers une saturation et autoriser la désaturation.
-		if (!((demande >= 1.0f && increment > 0.0f) ||
-		      (demande <= 0.0f && increment < 0.0f))) {
-			integrale = fmaxf(-borne_i, fminf(borne_i, integrale + increment));
-			integrale_pi = integrale;
+	// Un frein ou la roue libre ne retournent jamais le signe de repli.
+	if ((esc.etat == ESC_AVANT && esc.q > 0) || (esc.etat == ESC_ARRIERE && esc.q < 0)) {
+		int8_t sens = esc.etat == ESC_AVANT ? 1 : -1;
+		if (sens_traction != 0 && sens != sens_traction) {
+			premier_front_reprise_esc = fronts_fourche;
+			reprise_fourche_esc = 1;
 		}
-		erreur_precedente = erreur;
-		sortie = fmaxf(0.0f, fminf(1.0f, commande_sans_integrale + integrale));
-		if (sortie > 0.0f) {
-			int8_t sens_engage = etat == ESC_ARRIERE ? -1 : 1;
-			if (sens_traction != 0 && sens_engage != sens_traction) {
-				premier_front_reprise_esc = fronts_fourche;
-				reprise_fourche_esc = 1;
-			}
-			sens_traction = sens_engage;
-			sens_repli_esc = sens_traction;
-			recul_a_desarmer = sens_engage < 0;
-		}
-		if (etat == ESC_ARRIERE)
-			sortie = -sortie;
+		sens_traction = sens_repli_esc = sens;
 	}
+}
 
-	etat_esc = etat;
-	commande = sortie;
-	if (etat == ESC_FREIN_AVANT)
-		__HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, (uint32_t)(VAR_0 + sortie * (VAR_0 - ESC_PWM_MIN_US)));
-	else if (etat == ESC_REARMEMENT_AVANT)
-		__HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, VAR_MIN_AV);
-	else
-		cmd_vitesse_0_1(sortie);
+// Position servo en dixièmes. Le centre mécanique correspond à -offset
+// dans le repère du véhicule. Les deux extrémités restent fixes.
+static int32_t position_direction(const Profil *p, int32_t angle, int32_t offset)
+{
+	if (angle >= p->angle_max_gauche_ddeg)
+		return p->gauche * 10;
+	if (angle <= p->angle_max_droite_ddeg)
+		return p->droite * 10;
+	int32_t corrige = angle + offset;
+	int32_t limite = corrige >= 0 ? p->angle_max_gauche_ddeg : p->angle_max_droite_ddeg;
+	int32_t butee = corrige >= 0 ? p->gauche : p->droite;
+	int32_t plage = abs(limite + offset);
+	int32_t course = abs(butee - p->centre) * 10;
+	int32_t pas = (abs(corrige) * course + plage / 2) / plage;
+	return p->centre * 10 + (corrige >= 0 ? pas : -pas);
 }
 
 void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef* htim)
@@ -1789,7 +1666,7 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef* htim)
 	}
 	if (reprise_fourche_esc && fronts_fourche - premier_front_reprise_esc >= 2U)
 		reprise_fourche_esc = 0;
-	float mesure = vitesse_mesuree_m_s;
+	float mesure = reprise_fourche_esc ? 0.0f : vitesse_mesuree_m_s;
 	uint8_t repos_fourche = fronts_fourche == 0 ||
 	                        __HAL_TIM_GET_COUNTER(&htim2) - dernier_front_fourche_us >= SENS_REPOS_FOURCHE_US;
 	__set_PRIMASK(primask);
@@ -1798,9 +1675,14 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef* htim)
 	uint32_t maintenant = HAL_GetTick();
 	if (commande_active && maintenant - commande_reception_ms >= profil.watchdog_ms)
 		commande_active = 0;
-	int32_t direction_deg = commande_active ? direction_consigne_deg : 0;
+	int32_t direction_deg = commande_active ? direction_consigne_ddeg / 10 : 0;
 	vitesse_consigne_m_s = commande_active ? vitesse_consigne_mm_s / 1000.0f : 0.0f;
 	piloter_esc(vitesse_consigne_m_s, mesure, cycles_sans_front >= 3, repos_fourche, maintenant);
+
+	if (!direction_prete) {
+		HAL_GPIO_WritePin(LED2_GPIO_Port, LED2_Pin, 0);
+		return;
+	}
 
 	////////////////////Direction////////////////////
 	if (DIR_TYPE == 'A') {
@@ -1809,31 +1691,24 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef* htim)
 			AX12_SetGoal(direction_deg);
 	}
 	if (DIR_TYPE == 'H') {
-		int32_t direction_ddeg = direction_deg * 10;
-		if (commande_active)
-			direction_ddeg += vitesse_consigne_mm_s < 0 ? profil.offset_arriere_ddeg : profil.offset_avant_ddeg;
-		if (direction_ddeg < -ANGLE_MAX * 10) direction_ddeg = -ANGLE_MAX * 10;
-		if (direction_ddeg > ANGLE_MAX * 10) direction_ddeg = ANGLE_MAX * 10;
-
-		// Interpoler les positions historiques du servo. Une commande entière
-		// garde exactement le même cran, y compris au neutre.
-		int32_t amplitude = direction_ddeg <= 0 ?
-			profil.centre - profil.droite : profil.gauche - profil.centre;
-		int32_t entier = direction_ddeg / 10;
-		int32_t voisin = entier + (direction_ddeg < 0 ? -1 : 1);
-		int angle1 = -(profil.centre + entier * amplitude / ANGLE_MAX);
-		int angle2 = -(profil.centre + voisin * amplitude / ANGLE_MAX);
-		controlPositionIJOGHerkuleXInterpole(MOT1, angle1, angle2, abs(direction_ddeg % 10), 0);
+		int32_t position = profil.centre * 10;
+		if (commande_active) {
+			int32_t offset = vitesse_consigne_mm_s < 0 ? profil.offset_arriere_ddeg : profil.offset_avant_ddeg;
+			position = position_direction(&profil, direction_consigne_ddeg, offset);
+		}
+		int entier = -position / 10;
+		int voisin = entier + (position > 0 ? -1 : 1);
+		controlPositionIJOGHerkuleXInterpole(MOT1, entier, voisin, abs(position % 10), 0);
 	}
 	if (DIR_TYPE == 'P') {
 		int32_t dc;
 		if (direction_deg >= 0)		  // GAUCHE
 		{
-			dc = DIR_MILIEU	+ (float) direction_deg / ANGLE_MAX * (DIR_GAUCHE - DIR_MILIEU);
+			dc = DIR_MILIEU	+ (float) direction_deg * 10 / profil.angle_max_gauche_ddeg * (DIR_GAUCHE - DIR_MILIEU);
 		}
 		if (direction_deg < 0)		  // DROITE
 		{
-			dc = DIR_MILIEU	- (float) direction_deg / ANGLE_MAX * (DIR_DROITE - DIR_MILIEU);
+			dc = DIR_MILIEU	- (float) direction_deg * 10 / -profil.angle_max_droite_ddeg * (DIR_DROITE - DIR_MILIEU);
 		}
 		if (DIR_GAUCHE < DIR_DROITE) {
 			dc = dc < DIR_GAUCHE ? DIR_GAUCHE : dc;

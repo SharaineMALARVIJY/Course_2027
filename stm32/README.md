@@ -37,14 +37,14 @@ bouton, jaune**, redémarre le STM32 et recharge le profil embarqué.
 | Capteurs | Cadence des émissions UART, sonar, cap Yaw, vitesse de rotation Gz et accélération longitudinale Ax. |
 | Asservissement | État ESC, commande normalisée, PWM en µs, écart de vitesse, intégrale et borne. |
 | Gains | Kp et Ti en colonnes AV et AR, maximum et facteur d’anticipation. |
-| ESC / Sécurité | Watchdog, commande de frein, durée minimale du freinage et seuil du filtre de la fourche. |
+| ESC / Sécurité | Watchdog, coefficient de frein, durée minimale du freinage et seuil du filtre de la fourche. |
 | Direction | Offsets avant et arrière, butées gauche et droite. |
 
 La cadence affichée se met à jour chaque seconde à partir des émissions
 UART. Le `x` à côté de la vitesse signale un signe non confirmé. Les
 marques du sonar et de l’IMU signalent des mesures invalides. Si le
 sonar est désactivé, sa ligne affiche `disabled`. Hors
-traction, la page **Asservissement** indique `PI inactif`.
+traction et freinage, la page **Asservissement** indique `PI inactif`.
 
 ## Organisation du code
 
@@ -59,27 +59,139 @@ traction, la page **Asservissement** indique `PI inactif`.
 Le STM32 démarre avec un profil embarqué. Il applique un profil envoyé
 par le bridge si le véhicule est immobile et le variateur au neutre.
 La carte acquitte le nouveau réglage, conservé en RAM. Si les commandes
-valides s’interrompent, le watchdog annule la traction et recentre la
+valides s’interrompent, le watchdog demande une vitesse nulle et recentre la
 direction. Le [tableau des paramètres de profil](../src/low_level/README.md#paramètres-de-profil)
 donne le rôle, les unités, les valeurs Sorbonne1 et les plages acceptées
 pour chaque réglage.
 
-### Propulsion et direction
+### Propulsion — machine à huit états
 
-La boucle PI régule la magnitude de la vitesse avec des gains et
-des bornes d’intégrale propres à chaque sens. Une anticipation commune,
-proportionnelle à la consigne et plafonnée par le profil, complète le PI.
-Le firmware limite l’accumulation de l’intégrale en saturation et la
-réinitialise lors des transitions de l’ESC, au neutre et à l’application
-d’un profil. La direction applique l’offset du sens demandé et les
-butées du profil.
+Toutes les 20 ms, TIM6 actualise la mesure et le watchdog puis appelle
+[`esc_cycle`](CoVAPSy_UART_asservissement_vitesse_imu/Core/Src/esc.c).
+Le contrôleur effectue **au plus une transition par cycle** et applique la sortie
+de l’état obtenu. Sans transition applicable, il reste dans son état et recalcule la sortie.
+
+| Symbole | Signification |
+|---|---|
+| C | Consigne en m/s, positive en avant et négative en arrière. Le watchdog impose C = 0 à expiration. |
+| u | Correction signée du PI avec anticipation, avant saturation. |
+| A | Trois cycles consécutifs sans front validé. La mesure du PI est déjà mise à zéro au deuxième cycle. |
+| F | Mémoire de la préparation du recul. Le neutre conserve F. |
+| R | Recul demandé et préparé en état 4, avec C < 0, F vrai et au moins 20 ms de frein au seuil ou au-delà. |
+| T | Durée continue au neutre en 5 avec A vrai. Toute perte de A remet T à zéro. |
+
+```mermaid
+flowchart TD
+    E0["0 · Initialisation"]
+    E1["1 · Désarmement"]
+    E2["2 · Neutre"]
+    E3["3 · Marche avant"]
+    E4["4 · Frein avant"]
+    E5["5 · Armement arrière"]
+    E6["6 · Marche arrière"]
+    E7["7 · Frein arrière"]
+    START((Début)) --> E0
+    E0 -->|"≥ 1 s et A"| E1
+    E1 -->|"≥ 40 ms et A"| E2
+    E2 -->|"A et C > 0"| E3
+    E2 -->|"A et C < 0 et F"| E5
+    E2 -->|"A et C < 0 et non F"| E4
+    E3 -->|"A et C = 0"| E2
+    E3 -->|"C < 0 ou (u < 0 et non (A et C = 0))"| E4
+    E4 -->|"A et (C = 0 ou R)"| E2
+    E4 -->|"C > 0 et u > 0"| E3
+    E5 -->|"A et C ≥ 0"| E1
+    E5 -->|"A et C < 0 et T ≥ 200 ms"| E6
+    E6 -->|"A et C = 0"| E1
+    E6 -->|"C > 0 ou (C = 0 et non A)"| E7
+    E7 -->|"A et F"| E1
+    E7 -->|"A et non F"| E2
+    classDef setup fill:#eee5ff,stroke:#7952a3,color:#302040
+    classDef drive fill:#daf5e6,stroke:#268653,color:#123c33
+    classDef brake fill:#ffe4cc,stroke:#c46a24,color:#61310f
+    class E0,E1,E5 setup
+    class E3,E6 drive
+    class E4,E7 brake
+```
+
+#### Sorties et mémorisation du recul
+
+| État | Commande envoyée au variateur |
+|---|---|
+| **0 · Initialisation** | Neutre à 1480 µs pendant au moins 1 s. La séquence commence pendant l’initialisation de l’IMU, avant la télémétrie. |
+| **1 · Désarmement** | Minimum avant (1545 µs par défaut) pendant 40 ms. Effacer F à la fin de l’impulsion puis rester au neutre si A manque. |
+| **2 · Neutre** | Conserver F et attendre A pour repartir. Le PI est réinitialisé comme en 0, 1 et 5. |
+| **3 · Marche avant** | Pour C > 0, appliquer u borné entre 0 et 1. Une traction positive efface F. |
+| **4 · Frein avant** | Freiner ou laisser rouler. Un PWM inférieur ou égal au seuil de préparation mémorise F. Après retour au neutre avec F vrai, bloquer toute nouvelle impulsion négative dans cet état pour éviter un recul involontaire. |
+| **5 · Armement arrière** | Maintenir le neutre pendant 200 ms avec A vrai. Une annulation du recul avec A vrai ramène en 1. |
+| **6 · Marche arrière** | Appliquer u borné entre −1 et 0. Si C reste négative et u devient positif, rester en roue libre en 6. |
+| **7 · Frein arrière** | Utiliser la traction avant pour ralentir. Une poussée positive efface F. Attendre A avant de sortir, même si C change. |
+
+#### PI et freinage
+
+Le PI donne un signe positif à la vitesse de la fourche en 3 et 4, négatif en 6 et 7.
+L’estimation du sens par l’IMU et la fourche sert à la télémétrie. Le PI utilise
+les gains du sens engagé et annule l’intégrale résiduelle à l’arrêt demandé ou à
+l’inversion. En traction, la commande nulle donne le neutre. Les autres valeurs
+sont interpolées entre les seuils minimum et maximum du sens demandé.
+
+- **En avant (4)**, calculer `max(pwm_max_ar_us, 1480 + 480 × k × min(u, 0))`
+  puis arrondir en µs, sans borner u à −1. Si le résultat dépasse 1425 µs
+  (seuil par défaut), envoyer le neutre. Seule une demande de recul avec F faux
+  impose alors une impulsion au seuil. Ce seuil prépare le recul sans garantir
+  une décélération sensible.
+- **En arrière (7)**, utiliser la loi de traction avant avec `k × u` borné entre
+  0 et 1. Dès que la vitesse absolue passe sous 0,20 m/s ou que C redevient
+  négative, rester en roue libre jusqu’à la sortie de 7.
+
+**Exemple d’inversion.** Depuis la marche avant, une demande de recul suit
+`3 → 4 → 2 → 5 → 6`. Dans l’autre sens, après une poussée positive en 7,
+la reprise suit `6 → 7 → 2 → 3`. Si F est encore vrai, le désarmement ajoute
+l’état 1 entre 7 et 2.
+
+**Arrêt et télémétrie.** A autorise les transitions. Le repos optique P est
+signalé après 220 ms depuis le dernier front descendant validé, ou si aucun
+front n’a été reçu depuis le démarrage. La validation intervient au front montant.
+A peut donc retomber avant P si la roue tourne encore lentement. A seul ne
+garantit pas l’immobilité mécanique.
+
+#### Profil et validation
+
+Recompiler le paquet ROS `low_level` avec le nouveau message de diagnostic
+et déployer ensemble firmware et bridge `pwm3`. Le profil transmet les
+quatre seuils de traction, le seuil de préparation du recul
+(`pwm_seuil_armement_ar_us`, 1425 µs) et un coefficient de freinage positif
+(`frein`, par défaut 1, maximum 5). Les anciens profils UART sont refusés.
+
+Les [essais sur banc et au sol](machine-etats-esc.md) couvrent les deux sens,
+les inversions à faible vitesse et la coupure de la poussée en 7. Les huit
+[essais au sol](tests/mesures/sol-mae8-2026-12-18.zip) ont conservé k = 1.
+L’intégration ROS 2, la distance d’arrêt mesurée indépendamment et le freinage
+en charge à vitesse plus élevée restent à vérifier.
+
+### Direction et calibration
+
+Le profil contient deux angles véhicule signés en dixièmes de degré,
+à gauche puis à droite après Ti arrière. Le STM32
+interpole les positions servo entre la butée droite, le centre mécanique
+à l’angle véhicule −offset, puis la butée gauche. Les deux extrémités
+sont donc indépendantes de la correction avant ou arrière. À vitesse
+demandée nulle, la correction avant s’applique. Le watchdog ramène au
+centre mécanique sans correction.
+
+Après le préfixe vitesse `v` et ses cinq chiffres, le bridge transmet
+`a` et quatre chiffres (angle véhicule en dixièmes + 900). La forme
+historique `d` et trois chiffres reste lisible. Exemple à 0,4 m/s,
+`v04400a1150` demande +25° véhicule. Chaque trame se termine par CR.
+La calibration utilise le même chemin avec un profil temporaire à
+offsets nuls et correspondance 1:1 entre angle et position servo.
+Voir la [procédure de calibration](../src/low_level/README.md#calibrer-les-angles-maximaux-de-direction).
 
 | Situation | Comportement du variateur |
 | --- | --- |
 | Demande de recul depuis l’avant ou le neutre | Freine jusqu’à l’arrêt confirmé, puis attend 200 ms au neutre pour armer le recul. Un nouveau front pendant cette attente relance la séquence d’armement après immobilisation. |
-| Demande d’avance depuis le recul | Reste au neutre le temps de confirmer l’arrêt avant d’engager l’avant. |
-| Consigne nulle en marche avant, ESC prêt pour l’avant | Coupe la traction et laisse la voiture en roue libre. |
-| Consigne nulle après le recul | Attend le repos de la fourche, puis réarme l’avant par une brève impulsion. |
+| Demande d’avance ou d’arrêt depuis le recul | Ralentit par poussée avant, termine en roue libre et rejoint le neutre. Désarmement supplémentaire uniquement en l’absence de poussée. |
+| Consigne nulle en marche avant | Freine ou laisse rouler si la correction est trop faible. La préparation éventuelle du recul reste mémorisée. |
 
 ### Périphériques I²C
 

@@ -24,8 +24,6 @@ VITESSE_MAX_M_S = 20.0
 PERIODE_COMMANDE_S = 0.05
 PERIODE_AFFICHAGE_S = 1.0
 FRAICHEUR_VITESSE_S = 0.15
-SEUIL_FREIN_M_S = 0.035
-CONSIGNE_FREIN_M_S = -0.01
 
 FLECHES = {
     '\x1b[A': (1, 0), '\x1bOA': (1, 0),
@@ -51,7 +49,6 @@ class Teleop(Node):
         self.vitesse_mesuree = 0.0
         self.derniere_mesure = None
         self.commande_definie = False
-        self.freine = False
         self.verrou = threading.Lock()
         horloge = Clock(clock_type=ClockType.STEADY_TIME)
         self.timer = self.create_timer(PERIODE_COMMANDE_S, self.republier, clock=horloge)
@@ -74,7 +71,7 @@ class Teleop(Node):
             mesure = self.vitesse_mesuree if self.mesure_recente() else math.nan
             consigne = None
             if self.commande_definie:
-                consigne = CONSIGNE_FREIN_M_S if self.freine else self.vitesse
+                consigne = self.vitesse
         if not math.isfinite(mesure):
             ligne = 'Vitesse mesurée indisponible'
         elif consigne is None:
@@ -85,13 +82,6 @@ class Teleop(Node):
         # click.getchar() met le terminal en mode brut pendant l'attente de la touche.
         click.echo(ligne + '\r\n', nl=False)
 
-    def remettre_au_neutre(self):
-        # Appelé sous le verrou pour qu’aucune consigne de traction ne suive le neutre.
-        self.freine = False
-        self.commande_definie = True
-        self.vitesse = self.direction = 0.0
-        self.publier(0.0, 0.0)
-
     def mesure_recente(self):
         return (self.derniere_mesure is not None
                 and time.monotonic() - self.derniere_mesure < FRAICHEUR_VITESSE_S)
@@ -100,40 +90,19 @@ class Teleop(Node):
         with self.verrou:
             self.vitesse_mesuree = message.speed_m_s
             self.derniere_mesure = time.monotonic()
-            if self.freine and (not math.isfinite(self.vitesse_mesuree)
-                                or self.vitesse_mesuree <= SEUIL_FREIN_M_S):
-                self.remettre_au_neutre()
 
     def republier(self):
         with self.verrou:
-            if self.freine:
-                if not self.mesure_recente():
-                    self.remettre_au_neutre()
-            elif self.commande_definie:
+            if self.commande_definie:
                 self.publier(self.vitesse, self.direction)
 
     def arreter(self):
         with self.verrou:
-            self.remettre_au_neutre()
+            # Sérialiser l’arrêt avec le timer pour éviter de republier la traction précédente.
+            self.commande_definie = True
+            self.vitesse = self.direction = 0.0
+            self.publier(0.0, 0.0)
         self.afficher_commande()
-
-    def stop(self):
-        with self.verrou:
-            if (self.vitesse > 0 and self.mesure_recente()
-                    and math.isfinite(self.vitesse_mesuree)
-                    and self.vitesse_mesuree > SEUIL_FREIN_M_S):
-                # Une seule demande négative. Le timer ne la rafraîchit jamais.
-                self.publier(CONSIGNE_FREIN_M_S, self.direction)
-                self.vitesse = self.direction = 0.0
-                self.freine = True
-                frein_lance = True
-            else:
-                self.remettre_au_neutre()
-                frein_lance = False
-        if frein_lance:
-            click.echo('Stop : freinage demandé, puis neutre dès que la vitesse est faible.')
-        else:
-            self.afficher_commande()
 
     def afficher_pas(self):
         click.echo(f'Pas vitesse {self.pas_vitesse:g} m/s | Pas direction {self.pas_direction:g}°')
@@ -150,10 +119,9 @@ class Teleop(Node):
             if not touche or touche == 'q':
                 break
             if touche == 's':
-                self.stop()
+                self.arreter()
             elif touche == 'r' or touche in FLECHES:
                 with self.verrou:
-                    self.freine = False
                     self.commande_definie = True
                     if touche == 'r':
                         vitesse = -self.vitesse
@@ -179,7 +147,7 @@ def main(args=None):
         click.echo('Lance teleop dans un terminal interactif (ssh -t à distance).', err=True)
         return 2
 
-    # Laisser le clavier gérer Ctrl+C pour pouvoir publier le neutre avant la fermeture ROS.
+    # Laisser le clavier gérer Ctrl+C pour pouvoir publier la consigne nulle avant la fermeture ROS.
     rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
     noeud = None
     try:

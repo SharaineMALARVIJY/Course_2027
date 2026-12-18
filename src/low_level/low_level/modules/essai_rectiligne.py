@@ -21,7 +21,6 @@ from std_srvs.srv import Trigger
 
 
 PERIODE_S = 0.025
-VITESSE_ARRET = 0.035
 DUREE_SUIVI_ARRET_S = 8.0
 
 
@@ -67,7 +66,6 @@ class EssaiRectiligne(Node):
         self.debut = None
         self.debut_arret = None
         self.immobile_depuis = None
-        self.frein_en_cours = False
 
         self.commandes = self.create_publisher(AckermannDrive, '/cmd_ackermann', 1)
         self.create_subscription(Stm32Telemetry, '/stm32', self.telemetrie, 1)
@@ -127,12 +125,8 @@ class EssaiRectiligne(Node):
         if self.etat != 'palier':
             return
         self.etat, self.raison, self.debut_arret = 'arret', raison, now
-        # Même impulsion unique que la téléopération, puis neutre à faible vitesse.
-        self.frein_en_cours = (
-            not self.arriere and self.frais(self.reception, now)
-            and self.mesure.speed_m_s > VITESSE_ARRET
-        )
-        self.publier(-0.01 if self.frein_en_cours else 0.0)
+        # Le PI signé freine sur consigne nulle. Toute cible négative demande le recul.
+        self.publier(0.0)
         self.journal_passage(f'Arrêt demandé ({raison})', normal=raison == 'fin de passage')
 
     def journal_passage(self, message, normal=True):
@@ -143,13 +137,7 @@ class EssaiRectiligne(Node):
 
     def suivre_arret(self, now):
         frais = self.frais(self.reception, now)
-        if self.frein_en_cours:
-            self.frein_en_cours = (
-                frais and self.mesure.speed_m_s > VITESSE_ARRET
-                and now - self.debut_arret < 0.45
-            )
-        if not self.frein_en_cours:
-            self.publier(0.0)
+        self.publier(0.0)
         if frais and self.mesure.speed_sign_confirmed and self.mesure.speed_m_s == 0:
             if self.immobile_depuis is None:
                 self.immobile_depuis = now
@@ -175,9 +163,10 @@ def main(classe_noeud):
         noeud = classe_noeud()
         while rclpy.ok() and noeud.etat in ('attente', 'palier', 'arret', 'application', 'biais'):
             if quitter:
-                if noeud.etat == 'attente':
-                    break
+                # Entre deux passages, le nœud peut encore devoir restaurer le profil.
                 noeud.interrompre('signal d’arrêt')
+                if noeud.etat in ('attente', 'termine'):
+                    break
             rclpy.spin_once(noeud, timeout_sec=0.05)
     finally:
         if noeud is not None:

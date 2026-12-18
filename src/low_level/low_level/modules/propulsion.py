@@ -122,7 +122,7 @@ def bilan_palier(passage, mesures, borne_i):
         'integrale_pic': max((abs(m.integrale) for m in traction), default=0.0),
         'integrale_fin': median(abs(m.integrale) for m in fin_traction) if fin_traction else None,
         'limitation_integrale_fin_fraction': (
-            sum(m.integrale >= max(0.0, borne_i - 0.001) and abs(m.commande) < 0.95
+            sum(signe * m.integrale >= max(0.0, borne_i - 0.001) and abs(m.commande) < 0.95
                 and signe * m.vitesse < cible - bande for m in fin_traction) / len(fin_traction)
             if fin_traction else None
         ),
@@ -274,12 +274,9 @@ class CalibrationPropulsion(EssaiRectiligne):
 
     def initialiser_campagne(self, response):
         parametres = self.profil['parametres']
-        for sens, vitesses in VITESSES.items():
+        for sens in VITESSES:
             if not all(f'{gain}_{sens}' in parametres for gain in ('kp', 'ti')):
                 response.message = 'Le bridge doit exposer les quatre gains PI'
-                return False
-            if parametres[f'vitesse_max_{sens}_m_s'] < max(vitesses):
-                response.message = f'Vitesse maximale du profil insuffisante pour les paliers {sens}'
                 return False
         if not all(nom in parametres for nom in PARAMETRES_AUXILIAIRES):
             response.message = 'Le bridge doit exposer l’anticipation et les bornes d’intégrale'

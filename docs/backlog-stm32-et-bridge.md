@@ -1,6 +1,6 @@
 # PBI réalisés sur le STM32 et son bridge ROS 2
 
-Ce backlog rétrospectif couvre le travail de la branche `stm32-and-low-level` entre le code de départ (`bdf2873`) et la révision `94f485f`. Chaque PBI décrit un résultat livré et les critères permettant de le vérifier. La [synthèse fonctionnelle](evolutions-fonctionnelles-stm32-et-bridge.md) donne une vue d’ensemble.
+Ce backlog couvre le travail de la branche `stm32-and-low-level` entre le code de départ (`bdf2873`) et la révision `94f485f`. Chaque PBI décrit un résultat livré et les critères permettant de le vérifier. La [synthèse fonctionnelle](evolutions-fonctionnelles-stm32-et-bridge.md) donne une vue d’ensemble.
 
 ## Pilotage et sécurité embarqués
 
@@ -188,3 +188,44 @@ Voir la [référence des paramètres de profil](../src/low_level/README.md#param
 - Les essais distinguent les conditions d’observation, selon que les roues sont levées, que la voiture est poussée au sol ou qu’elle roule sous propulsion. Les limites observées, notamment la confirmation parfois différée du signe et la variabilité du suivi à très basse vitesse, sont indiquées.
 
 [Guide du bridge](../src/low_level/README.md) · [Guide de la téléopération](../src/high_level/README.md)
+
+
+# A faire
+
+### PBI-19 - Freiner activement lors d'une décélération en marche avant (sans enclencher le recul)
+**En tant que** pilote (ou module de navigation), **je veux** que le STM32 actionne le frein dès que la consigne de vitesse positive est inférieure à la vitesse mesurée, **afin de** ralentir ou immobiliser le véhicule sans passer en marche arrière.
+**Critères d'acceptation**
+
+-   En marche avant, lorsqu'une consigne positive ou nulle est inférieure à la vitesse mesurée (`0 <= v_consigne < v_mesuree` au-delà d'une bande morte configurable), la machine à états ESC engage le freinage au lieu de couper simplement les gaz (roue libre).
+-   Le freinage peut être modulé proportionnellement à l'écart de vitesse (ou à la vitesse) via un paramètre réglable dans le profil véhicule.
+-   Dès que la vitesse mesurée rejoint la consigne (ou atteint l'arrêt pour une consigne à `0.0 m/s`), l'ESC repasse en traction normale ou au neutre sans jamais enclencher la marche arrière.
+-   Le passage en marche arrière reste uniquement déclenché par une consigne strictement négative (`v_consigne < 0`), conformément au PBI-02.
+
+* * * *
+
+### PBI-20 - Exposer les topics standards ROS 2 (`/cmd_vel`, `/imu`, `/range`) pour Nav2 et RViz2
+**En tant que** développeur de la navigation (haut-niveau), **je veux** disposer d'un nœud d'adaptation publiant et souscrivant aux messages standards ROS 2, **afin de** connecter directement RViz2, Nav2 et les outils standards sans modifier le bridge principal.
+**Critères d'acceptation**
+
+-   Un nœud dédié convertit les commandes `geometry_msgs/msg/Twist` (ex. `/cmd_vel`) en `AckermannDrive` vers `/cmd_ackermann` (conversion vitesse linéaire / vitesse angulaire ou angle de braquage selon l'empattement du profil).
+-   Le nœud retransmet les données de `/stm32` vers les topics standards `sensor_msgs/msg/Imu` (`/imu`) et `sensor_msgs/msg/Range` (`/range`) avec les `frame_id` appropriés.
+-   Lorsque `imu_valid` ou `range_valid` est faux, le nœud suspend la publication du topic concerné (ou applique le comportement attendu par Nav2/RViz2).
+-   Le nœud est intégré au lancement du paquet `low_level` (activable par paramètre).
+
+* * * *
+
+### PBI-21 - Renseigner les caractéristiques constructeurs et matrices de covariance des capteurs
+**En tant que** développeur de la fusion capteurs et de la localisation (EKF / Nav2), **je veux** que les messages capteurs incluent les caractéristiques physiques et les matrices de covariance issues des fiches techniques, **afin de** pondérer correctement les mesures dans les filtres d'estimation d'état.
+**Critères d'acceptation**
+
+-   Les paramètres physiques du sonar SRF10 (portée min/max, angle d'ouverture/champ de vision, type de radiation) sont renseignés dans le message `sensor_msgs/msg/Range`.
+-   Les matrices de covariance (orientation, vitesse angulaire, accélération linéaire) du BNO055 sont renseignées dans `sensor_msgs/msg/Imu` à partir des données constructeurs (et non laissées à zéro).
+-   Les valeurs de covariance et les caractéristiques capteurs sont configurables via les profils YAML véhicules pour faciliter l'ajustement lors des essais.
+
+### PBI-22 - Calibrer le freinage actif en marche avant
+**En tant que** responsable de la calibration, **je veux** disposer d'un outil d'essai permettant de tester et d'ajuster l'intensité et la proportionnalité du freinage sur piste, **afin de** trouver un compromis entre distance d'arrêt et stabilité sans bloquer les roues.
+**Critères d'acceptation**
+
+-   L'outil exécute des séquences reproductibles (accélération jusqu'à un palier de vitesse puis application d'une consigne de décélération ou d'arrêt) sur une distance bornée avec arrêt de sécurité.
+-   L'opérateur peut comparer différents réglages de frein (ex. intensité constante vs proportionnelle à l'écart de vitesse, bande morte) et observer la décélération mesurée ainsi que la distance d'arrêt.
+-   Les paramètres retenus (gains/intensité de freinage et seuil de déclenchement) sont enregistrés dans le profil YAML du véhicule après acquittement du STM32.
