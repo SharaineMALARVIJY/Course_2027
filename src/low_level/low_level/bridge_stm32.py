@@ -117,7 +117,7 @@ class NoeudCommande(Node):
             return
 
         champ = f'a{900 + round(10 * max(-90, min(90, direction))):04d}'
-        trame = f'v{int(vitesse):05d}{champ}\r'.encode('ascii')
+        trame = f'v{round(vitesse):05d}{champ}\r'.encode('ascii')
         erreur = self._ecrire_trame(trame)
         if erreur:
             self.get_logger().error(erreur)

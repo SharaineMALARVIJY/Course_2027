@@ -2,6 +2,7 @@
 import math
 from pathlib import Path
 import re
+import struct
 import subprocess
 import tempfile
 import textwrap
@@ -32,6 +33,19 @@ PROFIL_ATTENTE_S = 1
 REPONSES_PROFIL = {b'invalide': 'invalide'}
 node = Mock(_arret=True, _profil_id=99999998)
 node._ecrire_trame.return_value = None
+
+# AckermannDrive.speed est un float32, notamment −0,3000000119 pour −0,3.
+exec(section(bridge, '    def _cmd_ackermann_callback', '    def _ecrire_trame'))
+node._profil_initial = None
+for mm_s in (-4000, -300, -1, 0, 1, 300, 2100):
+    vitesse = struct.unpack('f', struct.pack('f', mm_s / 1000))[0]
+    _cmd_ackermann_callback(node, Mock(speed=vitesse, steering_angle=0.0))
+    node._ecrire_trame.assert_called_once_with(f'v{4000 + mm_s:05d}a0900\r'.encode())
+    node._ecrire_trame.reset_mock()
+for vitesse in (-4.001, 96.0, math.nan, math.inf):
+    _cmd_ackermann_callback(node, Mock(speed=vitesse, steering_angle=0.0))
+node._ecrire_trame.assert_not_called()
+print('Commandes Ackermann float32 OK')
 
 code = '''
 #include "esc.h"
