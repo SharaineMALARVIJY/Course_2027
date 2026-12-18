@@ -7,6 +7,7 @@ from geometry_msgs.msg import TransformStamped
 from low_level.msg import Stm32Telemetry
 from nav_msgs.msg import Odometry
 import rclpy
+from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from tf2_ros import TransformBroadcaster
 
@@ -105,10 +106,10 @@ def main(args=None):
     noeud = NoeudOdom()
     try:
         rclpy.spin(noeud)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
-        rclpy.shutdown()
+        rclpy.try_shutdown()
 
 if __name__ == '__main__':
     main()
