@@ -166,7 +166,8 @@ quatre seuils de traction, le seuil de préparation du recul
 Les [essais sur banc et au sol](machine-etats-esc.md) couvrent les deux sens,
 les inversions à faible vitesse et la coupure de la poussée en 7. Les huit
 [essais au sol](tests/mesures/sol-mae8-2026-12-18.zip) ont conservé k = 1.
-L’intégration ROS 2, la distance d’arrêt mesurée indépendamment et le freinage
+La [robustesse ROS 2](machine-etats-esc.md#robustesse-de-priorité-1) a été testée à faible vitesse.
+La distance d’arrêt mesurée indépendamment et le freinage
 en charge à vitesse plus élevée restent à vérifier.
 
 ### Direction et calibration

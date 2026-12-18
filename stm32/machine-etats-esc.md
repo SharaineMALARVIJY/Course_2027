@@ -1,6 +1,6 @@
 # Variateur STM32 — huit états et PI signé
 
-**Version pwm3 du 18 décembre 2026.** [Module de propulsion](CoVAPSy_UART_asservissement_vitesse_imu/Core/Src/esc.c) · [Paramètres et états](CoVAPSy_UART_asservissement_vitesse_imu/Core/Inc/esc.h) · [Traces des essais roues en l’air](tests/mesures/banc-mae8-2026-12-18.zip). Le firmware est flashé et vérifié sur la NUCLEO-G431KB. Huit essais courts au sol ont été réalisés à faible vitesse. L’intégration ROS 2 et la mesure indépendante des distances d’arrêt restent à vérifier.
+**Version pwm3 du 18 décembre 2026.** [Module de propulsion](CoVAPSy_UART_asservissement_vitesse_imu/Core/Src/esc.c) · [Paramètres et états](CoVAPSy_UART_asservissement_vitesse_imu/Core/Inc/esc.h) · [Traces des essais roues en l’air](tests/mesures/banc-mae8-2026-12-18.zip). Le firmware est flashé et vérifié sur la NUCLEO-G431KB. Huit essais courts au sol ont été réalisés à faible vitesse. La chaîne ROS 2 a également été testée à faible vitesse. La mesure indépendante des distances d’arrêt reste à faire.
 
 ## Diagramme
 
@@ -95,12 +95,13 @@ Références — [PI et transitions](CoVAPSy_UART_asservissement_vitesse_imu/Cor
 
 ### Validation des profils et de la direction
 
-Au 17 décembre 2026, compilation ARM et simulations locales réussies, dont 12 allers-retours synthétiques. ROS 2 et la voiture réelle restent à tester. Conserver pour chaque essai le profil, la version du firmware, les mesures et le résultat. Les valeurs de frein fixe et les anciens identifiants concernent uniquement la référence du 17 décembre.
+Au 17 décembre 2026, compilation ARM et simulations locales réussies, dont 12 allers-retours synthétiques. Les résultats ROS 2 du 18 décembre figurent plus bas. Conserver pour chaque essai le profil, la version du firmware, les mesures et le résultat. Les valeurs de frein fixe et les anciens identifiants concernent uniquement la référence du 17 décembre.
 
 #### Intégration STM32 et ROS 2
 
-- [ ] Recompiler le firmware et le paquet `low_level`, exécuter `python3 ../src/low_level/test/test_braquage.py` depuis `stm32/`, vérifier que ROS 2 trouve les deux exécutables de calibration. Flasher et déployer le bridge ensemble.
-- [ ] Vérifier au démarrage puis à l’arrêt du bridge les profils embarqué, Sorbonne1 et default_stm32. Contrôler l’acquittement et le contenu de `/bridge_stm32/profil_applique`. Vérifier le refus en mouvement et celui des seuils incohérents.
+- [x] Recompiler le firmware et le paquet `low_level`, exécuter `python3 ../src/low_level/test/test_braquage.py` depuis `stm32/`, vérifier que ROS 2 trouve les deux exécutables de calibration. Flasher et déployer le bridge ensemble.
+- [x] Sorbonne1 acquitté sur `/bridge_stm32/profil_applique`, refus en mouvement, profil réappliqué après redémarrage du bridge et retour à default_stm32 acquitté à sa fermeture.
+- [ ] Vérifier les valeurs embarquées après démarrage à froid et le rejet de seuils incohérents via le service ROS.
 - [ ] Sur banc, vérifier le neutre à 1480 µs, la plage avant 1545–1850 µs, la plage arrière 1370–1065 µs, la saturation du frein à 1065 µs (ancienne référence fixe à 1000 µs) et le réarmement de 40 ms au minimum avant. Modifier le maximum arrière seul et contrôler que l’avant ne change pas.
 - [ ] Sans entraîner les roues, vérifier la disparition des plafonds de profil +4/−2 m/s, le rejet hors plage UART, le watchdog et les huit nouveaux identifiants ESC. Comparer les séquences d’inversion et le signe de vitesse aux traces de référence.
 
@@ -112,7 +113,8 @@ Au 17 décembre 2026, compilation ARM et simulations locales réussies, dont 12 
 - [ ] En zone dégagée, vérifier les départs +25° et −18° pour le profil Sorbonne1 initial, les pas de 1°, la confirmation sans pas supplémentaire et le retour vers le centre si le plateau est déjà atteint. Distinguer une limite de sécurité atteinte d’une butée mesurée.
 - [ ] Vérifier l’arrêt avant chaque inversion, le même braquage à l’aller et au retour, la distance de roue libre et les angles mesurés face à une référence indépendante. Seule la mesure avant détermine les résultats.
 - [ ] Valider les seuils de suspension au retour (0,15 m ou 10°) et le cap maximal en mouvement (110°). Tester la pause manuelle, le repositionnement et la remise à zéro de la pose. Une paire interrompue est répétée, une paire terminée avec dérive est conservée.
-- [ ] Sur banc, simuler perte de télémétrie, IMU invalide, Ctrl+C, disparition brutale du nœud, éditeur concurrent et acquittement perdu. Vérifier arrêt, restauration du profil initial par le bridge et absence d’écriture YAML. Après perte du bridge, vérifier le watchdog puis le profil au redémarrage.
+- [x] Perte de télémétrie en calibration, disparition brutale du nœud de calibration maximale et coupure du bridge. Voir les conditions des essais de priorité 1.
+- [ ] Simuler IMU invalide, Ctrl+C, éditeur concurrent et acquittement perdu. Vérifier arrêt, restauration du profil et absence d’écriture YAML.
 - [ ] Valider avec `q` les quatre valeurs mesurées, contrôler le fichier source et le rechargement après redémarrage. Relancer ensuite `calibration_direction.py` pour les offsets et vérifier la ligne droite dans les deux sens.
 
 ## Validation de la version à huit états
@@ -173,9 +175,24 @@ Délais depuis la première trame avec C revenu à zéro, résolution typique 25
 
 Ces traces vérifient les commandes à faible vitesse. Elles ne mesurent ni le sens physique indépendamment de la fourche et de l’IMU, ni le couple de freinage.
 
+### ROS 2 Jazzy sur la voiture — 18 décembre 2026
+
+Paquets `low_level` et `high_level` compilés sur la Pi. 10 tests colcon sans erreur. Téléopération, bridge, diagnostic et odométrie vérifiés au repos et sur quatre trajets courts à ±0,25 et ±0,30 m/s avec watchdog temporaire de 150 ms. Le signe IMU n’a pas été confirmé sur ces quatre trajets.
+
+#### Robustesse de priorité 1
+
+Commit `fe64d0e`, profil Sorbonne1 avec diagnostic actif, k = 1, seuil 1425 µs et watchdog nominal **500 ms**. Les délais ci-dessous sont ceux observés sur ces essais, avec une télémétrie à environ 40 Hz.
+
+- [x] **Refus en mouvement.** Cible −0,300 m/s après correction de l’arrondi float32. En état 6 à −0,062 m/s, le STM32 a refusé le changement du filtre de fourche de 20 à 21 µs avec la réponse `mouvement`.
+- [x] **Perte de commandes.** Pendant le même recul, la cible est revenue à zéro au premier diagnostic inactif, 550 ms après le dernier diagnostic observé avant suspension des publications. Retour en 2 avec A et P. Ce délai inclut l’échantillonnage et ne mesure pas la latence UART. [Trace ROS](tests/mesures/ros-refus-profil-2026-12-18.csv).
+- [x] **Coupure brutale du bridge.** SIGKILL en 3 à +0,034 m/s pour une cible de +0,25 m/s. [Lecture UART directe](tests/mesures/ros-coupure-bridge-2026-12-18.csv) après la coupure, état 4 et cible nulle à 527 ms, état 2 à 627 ms. Repos optique confirmé puis redémarrage du bridge avec le même profil.
+- [x] **Perte de télémétrie.** Le relais ROS a coupé uniquement les mesures envoyées à `calibration_direction` au début du passage à +0,40 m/s, limité à 380 ms. Consigne nulle après 199 ms, retour au neutre, passage écarté et YAML intact. La liaison série est restée active.
+- [x] **Interruption de calibration.** SIGKILL de `calibration_direction_max` à l’arrêt après acquittement du profil temporaire. Sur la répétition chronométrée, disparition de l’éditeur détectée à 19,980 s, profil initial identique acquitté à 20,016 s sans redémarrage du bridge. YAML intact.
+
+**Avant de reprendre la conduite après une interruption**, attendre la confirmation du profil initial. Le délai de découverte DDS varie. Le watchdog moteur ne dépend pas de cette détection.
+
 ### Validation restante
 
-- [ ] Vérifier le bridge sous ROS 2 et les profils appliqués, notamment après redémarrage.
 - [ ] Contrôler au besoin à l’oscilloscope les durées physiques, y compris au démarrage avant télémétrie.
 - [ ] Mesurer la distance d’arrêt et vérifier le mouvement réel lors des inversions avec une référence externe, notamment autour de 7 → 1 et de la perte de A. La coupure PWM à 0,20 m/s a été observée sur un essai.
 - [ ] Vérifier la réaction aux fronts manquants et à un mouvement pendant le démarrage.
