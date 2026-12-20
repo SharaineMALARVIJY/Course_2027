@@ -2,31 +2,31 @@
 # null indique qu'aucune covariance mesurée ou configurée n'a été trouvée pour le système actuel.
 # Les chiffres constructeur et les estimations de bruit sont documentaires.
 
-historique_2026:
-  imu_bno055:
-    source: https://github.com/SharaineMALARVIJY/Course_2027/blob/bdf287350a75a3d1e5fc204536b9a825ef9e6536/stm32/oldstm32.py
-    interface: sensor_msgs/msg/Imu
-    repere: base_link
-    ordre_axes: [x, y, z]
-    statut: "Valeurs déclarées dans l'ancien nœud SPI, sans validation expérimentale documentée."
-    orientation:
-      unite: rad²
-      matrice:
-        - [1.0e-6, 0.0, 0.0]
-        - [0.0, 1.0e-6, 0.0]
-        - [0.0, 0.0, 0.01]
-    vitesse_angulaire:
-      unite: (rad/s)²
-      matrice:
-        - [1.0e-6, 0.0, 0.0]
-        - [0.0, 1.0e-6, 0.0]
-        - [0.0, 0.0, 0.01]
-    acceleration_lineaire:
-      unite: (m/s²)²
-      matrice:
-        - [0.1, 0.0, 0.0]
-        - [0.0, 0.1, 0.0]
-        - [0.0, 0.0, 0.1]
+# historique_2026:
+#   imu_bno055:
+#     source: https://github.com/SharaineMALARVIJY/Course_2027/blob/bdf287350a75a3d1e5fc204536b9a825ef9e6536/stm32/oldstm32.py
+#     interface: sensor_msgs/msg/Imu
+#     repere: base_link
+#     ordre_axes: [x, y, z]
+#     statut: "Valeurs déclarées dans l'ancien nœud SPI, sans validation expérimentale documentée."
+#     orientation:
+#       unite: rad²
+#       matrice:
+#         - [1.0e-6, 0.0, 0.0]
+#         - [0.0, 1.0e-6, 0.0]
+#         - [0.0, 0.0, 0.01]
+#     vitesse_angulaire:
+#       unite: (rad/s)²
+#       matrice:
+#         - [1.0e-6, 0.0, 0.0]
+#         - [0.0, 1.0e-6, 0.0]
+#         - [0.0, 0.0, 0.01]
+#     acceleration_lineaire:
+#       unite: (m/s²)²
+#       matrice:
+#         - [0.1, 0.0, 0.0]
+#         - [0.0, 0.1, 0.0]
+#         - [0.0, 0.0, 0.1]
 
 
 fiches_constructeurs:
