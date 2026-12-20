@@ -41,6 +41,7 @@ class CalibrationDirectionMax(MesureDirection):
         self.clavier = clavier
         self.balayages = {}
         self.cote = 'gauche'
+        self.cote_en_cours = None
         self.resultats = {}
         self.sauvegarde = False
         self.initial = None
@@ -110,6 +111,8 @@ class CalibrationDirectionMax(MesureDirection):
             self.restaurer()
 
     def restaurer(self):
+        # Ne pas laisser le dernier angle actif lors du changement de profil.
+        super().publier(0.0, 0.0)
         self.restauration = True
         self.demander_profil(self.initial, time.monotonic(), temporaire=False)
 
@@ -118,11 +121,12 @@ class CalibrationDirectionMax(MesureDirection):
         if self.restauration:
             self.restauration = False
             self.initial = None
+            self.cote_en_cours = None
             self.etat = 'attente'
             self.choisir_sens(False)
             self.get_logger().info('Profil initial restauré. ' + (
                 'q pour enregistrer.' if len(self.resultats) == 4 else
-                'Replacer la voiture au départ puis Entrée pour reprendre.'))
+                f'Replacer la voiture au départ puis Entrée pour reprendre à {self.cote}.'))
             return
         if self.pause:
             self.pause = False
@@ -134,11 +138,24 @@ class CalibrationDirectionMax(MesureDirection):
         if not self.arriere:
             # Reporter la composante longitudinale du résidu du cycle précédent.
             self.residu = self.pose.x * math.cos(self.pose.cap) + self.pose.y * math.sin(self.pose.cap)
+        nouveau_cote = self.cote_en_cours != self.cote
+        self.cote_en_cours = self.cote
         self.etat = 'biais'
-        self.debut_biais = now
+        self.fin_centrage = now + (0.35 if nouveau_cote else 0.0)
+        self.debut_biais = self.fin_centrage + 0.30
         self.gyro_repos.clear()
         self.get_logger().info(f'{self.sens}, {self.cote}, servo {self.balayages[self.cote].position:+d}°. '
-                               'Mesure du biais à l’arrêt, départ automatique dans 2 s.')
+                               'Stabilisation puis mesure du biais pendant 2 s avant le départ automatique.')
+
+    def mesurer_biais(self, now):
+        # Maintenir la commande à 0 m/s pendant le biais pour éviter le recentrage
+        # par le watchdog entre les deux branches ou deux pas du même côté.
+        if now < self.debut_biais:
+            self.gyro_repos.clear()
+        super().mesurer_biais(now)
+        if self.etat == 'biais':
+            angle = 0.0 if now < self.fin_centrage else math.radians(self.balayages[self.cote].position)
+            self.publier(0.0, angle)
 
     def telemetrie(self, msg):
         avant, reception, distance = self.mesure, self.reception, self.distance_parcourue
@@ -252,13 +269,13 @@ class CalibrationDirectionMax(MesureDirection):
         self.get_logger().info(
             f'{self.cote} servo {essai.position:+d}° | AV {self.angle_aller:+.2f}°, AR {diagnostic} | '
             f'x {self.pose.x:+.2f} m, y {self.pose.y:+.2f} m, cap {math.degrees(self.pose.cap):+.1f}°')
+        repetition = bool(essai.mesures)
         try:
             essai.mesurer(self.angle_aller)
         except ValueError as exc:
-            self.get_logger().error(f'{exc}. Essai interrompu, YAML inchangé.')
-            self.balayages.clear()
-            self.resultats.clear()
-            self.cote = 'gauche'
+            essai.recommencer()
+            self.get_logger().error(f'{exc}. Reprendre le côté {self.cote} depuis le début. '
+                                    'Les côtés terminés sont conservés en mémoire. YAML inchangé.')
             self.restaurer()
             return
         if essai.resultat:
@@ -267,20 +284,28 @@ class CalibrationDirectionMax(MesureDirection):
             self.resultats[f'angle_max_{self.cote}_deg'] = angle
             if essai.plafonne:
                 self.get_logger().warn('Limite de sécurité atteinte, butée mécanique non démontrée.')
-            self.get_logger().info(f'{self.cote} retenue : servo {position}°, véhicule {angle}°')
+            self.get_logger().info(f'=== {self.cote.upper()} TERMINÉE === '
+                                   f'Servo {position:+d}°, véhicule {angle:+.1f}°. Résultat conservé en mémoire.')
             if self.cote == 'droite':
                 self.restaurer()
-                self.get_logger().info(f'{self.resultats}. q pour appliquer et enregistrer, Ctrl+C pour quitter.')
+                self.get_logger().info(f'DEUX CÔTÉS TERMINÉS. {self.resultats}. Attendre la restauration avant de valider.')
                 return
             self.cote = 'droite'
         elif essai.retour:
             self.get_logger().info('Plateau dès le départ. Retour par pas de 1° vers le centre.')
-        elif essai.confirmation is not None:
+        elif len(essai.mesures) == 2:
+            self.get_logger().info('Mesures divergentes. Troisième passage au même angle pour la médiane.')
+        elif essai.mesures:
             self.get_logger().info('Confirmation au même angle, sans augmenter le braquage.')
+        elif repetition:
+            self.get_logger().info(f'Plateau non confirmé. Poursuite à {essai.position:+d}°.')
         if self.pose.derive(p['derive_max_m'], p['derive_cap_deg']):
-            self.get_logger().warn('Dérive excessive au retour. Paire conservée, série suspendue.')
+            self.get_logger().warn(f'PAUSE DE REPOSITIONNEMENT. Paire conservée. '
+                                   f'Reprise à {self.cote} après repositionnement.')
             self.restaurer()
             return
+        if essai.resultat:
+            self.get_logger().info('Passage automatique à droite après recentrage.')
         self.enchainer(False)
 
     def enregistrer(self, request, response):

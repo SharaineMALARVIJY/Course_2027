@@ -1,6 +1,7 @@
 """Recherche bornée d'une butée, indépendante de ROS."""
 
 import math
+from statistics import median
 
 
 def angle_equivalent(empattement, rotation, distance):
@@ -10,7 +11,7 @@ def angle_equivalent(empattement, rotation, distance):
 
 
 class Balayage:
-    """Un appel par passage validé. Ne jamais dépasser le premier plateau suspect."""
+    """Un appel par passage validé. Confirmer tout plateau suspect avant de progresser."""
 
     def __init__(self, centre, limite, seuil, butee=None, marge=3):
         if not -30 <= limite <= 30 or abs(limite - centre) < 2 or not 0 < seuil < 1:
@@ -23,12 +24,15 @@ class Balayage:
         if butee is not None:
             amplitude = min(amplitude, self.signe * (butee - centre))
         self.depart = centre + self.signe * (max(1, amplitude - marge) if butee is not None else 1)
-        self.position = self.depart
-        self.retour = False
         self.limite = limite
         self.seuil = seuil
+        self.recommencer()
+
+    def recommencer(self):
+        self.position = self.depart
+        self.retour = False
         self.precedent = None
-        self.confirmation = None
+        self.mesures = []
         self.resultat = None
         self.plafonne = False
 
@@ -40,40 +44,50 @@ class Balayage:
     def mesurer(self, angle):
         if self.resultat is not None or not math.isfinite(angle):
             raise ValueError('Balayage terminé ou mesure invalide')
-        gain = None if self.precedent is None else self.signe * (angle - self.precedent)
+        # Éviter qu’un gain de 0,30° dépasse le seuil par arrondi binaire.
+        def gain(valeur):
+            return round(self.signe * (valeur - self.precedent), 10)
+
         if self.retour:
-            # La première paire était déjà sur le plateau. Rechercher son bord intérieur.
-            if gain < -self.seuil:
+            if gain(angle) < -self.seuil:
                 self.retenir(self.position + self.signe, self.precedent)
-            elif gain > self.seuil or self.position == self.centre:
+            elif gain(angle) > self.seuil or self.position == self.centre:
                 raise ValueError('Impossible de distinguer la butée du centre')
             else:
                 self.precedent = angle
                 self.position -= self.signe
             return
-        if self.confirmation is not None:
-            if abs(angle - self.confirmation) > self.seuil:
-                raise ValueError('Confirmation instable, aucun pas supplémentaire')
-            if abs(gain) <= self.seuil and abs(self.confirmation - self.precedent) <= self.seuil:
-                position, valeur = self.position - self.signe, self.precedent
+
+        if not self.mesures:
+            if self.position == self.limite or (self.precedent is not None and gain(angle) <= self.seuil):
+                self.mesures.append(angle)
+                return
+        else:
+            self.mesures.append(angle)
+            valeurs = sorted(self.mesures)
+            if min(round(b - a, 10) for a, b in zip(valeurs, valeurs[1:])) > self.seuil:
+                if len(valeurs) == 2:
+                    return  # Troisième aller-retour à la même position.
+                raise ValueError('Trois mesures sans paire cohérente')
+            angle = median(valeurs)
+            self.mesures.clear()
+            if gain(angle) < -self.seuil:
+                raise ValueError('Recul du braquage confirmé')
+            if gain(angle) <= self.seuil:
+                position = self.position - self.signe
                 if position == self.depart:
                     self.retour = True
-                    self.confirmation = None
                     self.position = position - self.signe
-                    return
-            elif (self.position == self.limite and gain > self.seuil and
-                  self.signe * (self.confirmation - self.precedent) > self.seuil):
-                # La limite autorisée est atteinte sans démontrer une butée mécanique.
-                position, valeur = self.position, (self.confirmation + angle) / 2
+                else:
+                    self.retenir(position, self.precedent)
+                return
+            if self.position == self.limite:
+                self.retenir(self.position, angle)
                 self.plafonne = True
-            else:
-                raise ValueError('Réponse non monotone ou plateau non confirmé')
-            self.retenir(position, valeur)
-        elif self.position == self.limite or (gain is not None and gain <= self.seuil):
-            self.confirmation = angle
-        else:
-            self.precedent = angle
-            self.position += self.signe
+                return
+
+        self.precedent = angle
+        self.position += self.signe
 
 
 class Trajectoire:

@@ -71,12 +71,57 @@ class TestBraquage(unittest.TestCase):
         self.assertEqual(essai.resultat, (-2, -1.5))
         self.assertTrue(essai.plafonne)
 
+    def test_rejeu_gauche(self):
+        essai = Balayage(0, 30, 0.3, 28)
+        for angle in (18.31, 18.89, 19.20, 19.19, 19.19):
+            essai.mesurer(angle)
+        self.assertEqual(essai.resultat, (27, 19.2))
+
+    def test_rejeu_droite(self):
+        essai = Balayage(0, -30, 0.3, -27)
+        essai.mesurer(-13.69)
+        essai.mesurer(-13.99)
+        self.assertEqual(essai.position, -25)
+        essai.mesurer(-14.06)
+        self.assertEqual(essai.position, -26)
+        self.assertAlmostEqual(essai.precedent, -14.025)
+        self.assertIsNone(essai.resultat)
+
+    def test_mediane_et_limite(self):
+        for signe in (-1, 1):
+            essai = Balayage(0, signe * 3, 0.3)
+            for valeur in (1, 2, 2.1, 3.2):
+                essai.mesurer(signe * valeur)
+            self.assertEqual(essai.position, signe * 3)
+            essai.mesurer(signe * 3.1)
+            self.assertEqual(essai.resultat, (signe * 3, signe * 3.1))
+            self.assertTrue(essai.plafonne)
+
+    def test_mediane_plateau(self):
+        essai = Balayage(0, 30, 0.3)
+        for valeur in (1, 2, 2.1, 3.2, 2.2):
+            essai.mesurer(valeur)
+        self.assertEqual(essai.resultat, (2, 2.0))
+
+    def test_recul_confirme(self):
+        essai = Balayage(0, 30, 0.3)
+        for valeur in (1, 2, 1.4):
+            essai.mesurer(valeur)
+        with self.assertRaises(ValueError):
+            essai.mesurer(1.5)
+        essai.recommencer()
+        self.assertEqual(essai.position, essai.depart)
+        self.assertFalse(essai.mesures)
+        self.assertIsNone(essai.precedent)
+
     def test_interruption_si_incoherent(self):
         essai = Balayage(0, 30, 0.3)
         essai.mesurer(2.0)
         essai.mesurer(2.1)
+        essai.mesurer(3.1)
+        self.assertEqual(len(essai.mesures), 2)
         with self.assertRaises(ValueError):
-            essai.mesurer(3.1)
+            essai.mesurer(4.1)
         self.assertEqual(essai.position, 2)
         self.assertIsNone(essai.resultat)
 
