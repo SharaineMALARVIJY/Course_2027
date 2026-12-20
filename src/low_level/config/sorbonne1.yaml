@@ -2,12 +2,12 @@ bridge_stm32:
   ros__parameters:
     nom_affiche: "-Sorbonne1 2027-"
     direction_centre_deg: 0
-    angle_max_gauche_deg: 25.0
-    angle_max_droite_deg: -25.0
+    angle_max_gauche_deg: 19.9
+    angle_max_droite_deg: -17.4
     direction_offset_avant_deg: -2.5
     direction_offset_arriere_deg: -8.1
-    direction_gauche_deg: 28  # position du servo pour angle_max_gauche_deg
-    direction_droite_deg: -21 # position du servo pour angle_max_droite_deg
+    direction_gauche_deg: 27  # position du servo pour angle_max_gauche_deg
+    direction_droite_deg: -29 # position du servo pour angle_max_droite_deg
     watchdog_ms: 500
     fourche_filtre_us: 20
     kp_avant: 0.050
