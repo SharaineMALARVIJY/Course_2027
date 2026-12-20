@@ -1,22 +1,5 @@
 # Course 2027
 
-
-## Voiture réelle
-
-| Besoin | Guide |
-| --- | --- |
-| Installer les paquets sur la Raspberry Pi, démarrer le lidar et le bridge, vérifier la télémétrie ou calibrer le véhicule | [Interface ROS 2 · low_level](src/low_level/README.md) |
-| Piloter au clavier | [Téléopération · high_level](src/high_level/README.md) |
-| Compiler ou flasher la carte, comprendre l’asservissement et les conversions des capteurs | [Firmware STM32](stm32/README.md) |
-| Identifier une référence matérielle | [Composants des voitures](docs/car%20components.md) |
-
-Un nœud de conduite doit envoier les consignes sur `/cmd_ackermann`.
-Le bridge les transmet au STM32, qui pilote la direction et la propulsion. 
-
-Les données du stm32 (dont la vitesse mesurée) sont publiées dans `/stm32`. Le type s'obtient avec cet import : `from low_level.msg import Stm32Telemetry`.
-
-La [synthèse fonctionnelle](docs/evolutions-fonctionnelles-stm32-et-bridge.md) documente les évolutions fonctionelles du firmware du stm32 depuis celui de la rosconf_fr_2026.
-
 ## Simulation
 
 ### Changer les perfs
@@ -58,9 +41,23 @@ ros2 run car_rosconfr dial_nav_blue
 ros2 run car_rosconfr simple_reactive_with_recovery_node
 ```
 
+## Voiture réelle
+
+| Besoin | Guide |
+| --- | --- |
+| Installer les paquets sur la Raspberry Pi, démarrer le lidar et le bridge, vérifier la télémétrie ou calibrer le véhicule | [Interface ROS 2 · low_level](src/low_level/README.md) |
+| Piloter au clavier | [Téléopération · high_level](src/high_level/README.md) |
+| Compiler ou flasher la carte, comprendre l’asservissement et les conversions des capteurs | [Firmware STM32](stm32/README.md) |
+| Identifier une référence matérielle | [Composants des voitures](docs/car%20components.md) |
+
+Un nœud de conduite doit envoier les consignes sur `/cmd_ackermann`.
+Le bridge les transmet au STM32, qui pilote la direction et la propulsion. 
+
+Les données du stm32 (dont la vitesse mesurée) sont publiées dans `/stm32`. Le type s'obtient avec cet import : `from low_level.msg import Stm32Telemetry`.
+
+La [synthèse fonctionnelle](docs/evolutions-fonctionnelles-stm32-et-bridge.md) documente les évolutions fonctionelles du firmware du stm32 depuis celui de la rosconf_fr_2026.
 
 # Divers
-
 
 Les programmes de la ROSCon FR 2026 sont dans
 [`archive_rosconfr2026/`](archive_rosconfr2026/README.md).
