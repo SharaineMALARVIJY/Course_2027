@@ -56,8 +56,42 @@ static void armer(void)
     assert(e.frein_memorise && !e.neutre_ms);
 }
 
+// Trois demandes successives de durées proches des seuils de la MAE.
+// Le temps simulé traverse aussi le débordement du compteur HAL.
+static void verifier_interruptions(void)
+{
+    const unsigned durees[] = {1, 2, 3, 9, 10, 11, 16};
+    for (unsigned scenario = 0; scenario < 21 * 21 * 21; ++scenario) {
+        Esc m = {.etat=ESC_NEUTRE, .pwm_us=1480};
+        unsigned choix = scenario;
+        uint32_t ms = UINT32_MAX - 119;
+        for (int phase = 0; phase < 4; ++phase) {
+            float c = phase == 3 ? 0 : (int)(choix % 3) - 1;
+            unsigned duree = phase == 3 ? 20 : durees[(choix / 3) % 7];
+            choix /= 21;
+            for (unsigned i = 0; i < duree; ++i, ms += 20) {
+                Esc avant = m;
+                int repos = i >= 3;
+                esc_cycle(&m, &p, 1480, ms, c, repos ? 0 : .35f, repos);
+                assert(m.pwm_us >= 1065 && m.pwm_us <= 1850);
+                if (m.etat == ESC_ARRIERE && avant.etat != ESC_ARRIERE)
+                    assert(avant.etat == ESC_ARMEMENT_ARRIERE && repos &&
+                           m.neutre_ms >= 200 && m.frein_memorise && c < 0);
+                if (m.etat == ESC_FREIN_AVANT && avant.frein_memorise && avant.pwm_us == 1480)
+                    assert(m.pwm_us == 1480);
+                if (m.etat == ESC_FREIN_ARRIERE && m.coupure_arriere)
+                    assert(m.pwm_us == 1480);
+                if (m.etat == ESC_DESARMEMENT && m.desarmement_ms >= 40)
+                    assert(m.pwm_us == 1480);
+            }
+        }
+        assert(m.etat == ESC_NEUTRE && m.pwm_us == 1480);
+    }
+}
+
 int main(void)
 {
+    verifier_interruptions();
     demarrer();
     cycle(1, .3f, 0, 2);
     cycle(1, 0, 1, 3);

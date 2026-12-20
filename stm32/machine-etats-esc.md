@@ -104,7 +104,7 @@ Au 17 décembre 2026, compilation ARM et simulations locales réussies, dont 12 
 - [x] Service ROS à l’arrêt. Rejet par le bridge du seuil de préparation à 1430 et 1369 µs et du maximum arrière à 1371 µs. Profil actif inchangé.
 - [ ] Vérifier les valeurs embarquées après démarrage à froid.
 - [ ] Sur banc, vérifier le neutre à 1480 µs, la plage avant 1545–1850 µs, la plage arrière 1370–1065 µs, la saturation du frein à 1065 µs (ancienne référence fixe à 1000 µs) et le réarmement de 40 ms au minimum avant. Modifier le maximum arrière seul et contrôler que l’avant ne change pas.
-- [ ] Sans entraîner les roues, vérifier la disparition des plafonds de profil +4/−2 m/s, le rejet hors plage UART, le watchdog et les huit nouveaux identifiants ESC. Comparer les séquences d’inversion et le signe de vitesse aux traces de référence.
+- [x] Sur hôte, vérifier le décodage de +5 et −3 m/s sans les anciens plafonds, les limites du champ UART, le rejet des trames périmées, les huit identifiants ESC et le watchdog. Les inversions réelles figurent dans les traces de priorité 2.
 
 #### Direction et calibrations sur véhicule
 
@@ -209,13 +209,27 @@ Commit `fe64d0e`, profil Sorbonne1 avec diagnostic actif, k = 1, seuil 1425 µs 
 
 **Limite de détection.** En simulation, la perte des fronts remet la mesure PI à zéro au deuxième cycle et peut augmenter la traction. A puis P deviennent vrais malgré la consigne positive. Le watchdog coupe à expiration si les commandes cessent. Une fourche en panne avec publication continue reste indétectable par ces seuls indicateurs. Ne pas interpréter A ou P comme une garantie indépendante d’immobilité.
 
+### Arrêts sur piste de 3,5 m
+
+Sorbonne1, frein = 1, watchdog d’essai de 150 ms, sans modification du firmware. La distance après coupure est l’intégrale de la valeur absolue de la vitesse télémétrique à partir de la première trame à cible nulle. A et P sont mesurés depuis cette même trame. Les temps sont arrondis au centième de seconde.
+
+| Trace | Consigne avant coupure | Pic signé | Vitesse à la première cible nulle | Distance après coupure | Premier A / P |
+|---|---:|---:|---:|---:|---:|
+| [Avant](tests/mesures/arret-avant-35m.csv) | +1,18 m/s | +1,001 m/s | +0,984 m/s | 0,42 m | 0,90 / 1,00 s |
+| [Recul](tests/mesures/arret-recul-35m.csv) | −0,55 m/s | −0,450 m/s | −0,424 m/s | 0,10 m | 0,47 / 0,60 s |
+
+En avant, passage 3 → 4 → 2 au neutre à 1480 µs dès la demande d’arrêt. En recul, passage 6 → 7 → 2 avec une poussée de 1551 à 1552 µs suivie de roue libre. En 7, une mesure PI transitoire à zéro a déclenché la roue libre. La mesure est remontée à −0,408 m/s sans nouvelle poussée, conformément au verrouillage de la coupure. Le signe télémétrique est confirmé à la coupure dans les deux cas. Un premier passage avant a été interrompu par le script qui comparait deux échantillons décalés. Le contrôle a ensuite utilisé uniquement le diagnostic TIM6 pour détecter les pertes de fronts.
+
+Sur hôte, 9 261 scénarios combinent trois consignes possibles et sept durées pour chacune des trois phases, puis une demande d’arrêt. Le test vérifie les bornes PWM, les conditions d’entrée en recul, les coupures de frein et le retour au neutre. Il couvre aussi le débordement de l’horloge HAL. Les vitesses injectées ne modélisent pas la mécanique.
+
 ### Validation restante
 
 - [ ] Contrôler au besoin à l’oscilloscope les durées physiques, y compris au démarrage avant télémétrie.
 - [ ] Mesurer la distance d’arrêt et vérifier le mouvement réel lors des inversions avec une référence externe, notamment autour de 7 → 1 et de la perte de A. La coupure PWM à 0,20 m/s a été observée sur un essai.
 - [x] Simuler les fronts manquants et la rotation pendant le démarrage dans `tests/test_tim6.py`.
 - [ ] Évaluer la détection de panne de fourche sur banc sécurisé avant les essais rapides.
-- [ ] Mesurer sur piste adaptée les arrêts à 1, 2 et 3 m/s réellement atteints.
+- [x] Mesurer par la fourche un arrêt autour de 1 m/s en avant et un freinage actif en recul.
+- [ ] Mesurer les arrêts à 2 et 3 m/s sur une piste plus longue, après contrôle de la fourche. Les sorties PWM simulées ne déterminent pas les distances réelles.
 
 ## Historique des mesures avant la version à huit états
 

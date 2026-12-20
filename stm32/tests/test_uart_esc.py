@@ -93,10 +93,56 @@ with tempfile.TemporaryDirectory() as tmp:
         assert b'pwm3,1545,1850,1370,1065,1429,' in node._ecrire_trame.call_args.args[0]
         print(name, 'OK')
 
+    # Exécuter le vrai consommateur UART avec une file et une horloge simulées.
+    commandes = code.split('int main(')[0] + section(
+        src, 'typedef struct {\n\tuint8_t octets[UART_TRAME_MAX + 1]', 'static uint8_t caractere_recu'
+    ) + '''
+#include <assert.h>
+#define __get_PRIMASK() 0
+#define __disable_irq()
+#define __set_PRIMASK(x)
+#define HAL_GetTick() 1000U
+static Profil profil = {.watchdog_ms=500};
+static TrameCommande commandes[COMMANDE_FILE_TAILLE];
+static int commande_lecture, commande_ecriture, commande_active;
+static int vitesse_consigne_mm_s, direction_consigne_ddeg, commande_reception_ms;
+static void traiter_profil(TrameCommande *t) { assert(0); }
+''' + section(src, 'static void traiter_commandes_uart(void)\n{', 'void HAL_TIM_IC_CaptureCallback') + '''
+static void tester(const char *texte, unsigned age, int valide, int vitesse){
+    TrameCommande *t=&commandes[commande_ecriture];
+    t->longueur=strlen(texte);
+    memcpy(t->octets, texte, t->longueur+1);
+    t->reception_ms=1000-age;
+    commande_ecriture=(commande_ecriture+1)%COMMANDE_FILE_TAILLE;
+    commande_active=0;
+    commande_reception_ms=0;
+    traiter_commandes_uart();
+    assert(commande_active==valide);
+    if(valide) assert(vitesse_consigne_mm_s==vitesse);
+    else assert(commande_reception_ms==0);
+}
+int main(void){
+    tester("v09000a0900",499,1,5000);
+    tester("v01000a0900",0,1,-3000);
+    tester("v00000a0900",0,1,-4000);
+    tester("v99999a1800",0,1,95999);
+    tester("v100000a0900",0,0,0);
+    tester("v-0001a0900",0,0,0);
+    tester("v04000a1801",0,0,0);
+    tester("v04000a0900",500,0,0);
+    tester("v04000a0900",0,1,0);
+}
+'''
+    subprocess.run(['cc', '-I', core / 'Inc', '-x', 'c', '-', '-o', exe],
+                   input=commandes, text=True, check=True)
+    subprocess.run([exe], check=True)
+
 node._arret = False
 base = b't,-300,8200,0,0,0,16384,0,0,0,1,0,0,0'
 _decoder_trame_stm32(node, base)
 assert 'debug' not in node._derniere_mesure[1]
-_decoder_trame_stm32(node, base + b',7,100,0,100,0,-300,1576,8,0,0')
+for etat in range(8):
+    _decoder_trame_stm32(node, base + f',{etat},100,0,100,0,-300,1576,8,0,0'.encode())
+    assert node._derniere_mesure[1]['debug'][0] == etat
 assert node._derniere_mesure[1]['debug'] == (7, 100, 0, 100, 0, -300, 1576, 8, 0, 0)
 print('Télémétrie et diagnostic OK')
