@@ -21,39 +21,6 @@ PAS_DIRECTION_DEG = 0.2
 RAFFINEMENTS_DIRECTION = 5
 
 
-def meilleur_offset(mesures, reference):
-    mesures_utiles = {offset: scores for offset, scores in mesures.items() if scores}
-    if not mesures_utiles:
-        return None
-    return min(mesures_utiles, key=lambda offset: (
-        median(map(abs, mesures_utiles[offset])), abs(offset - reference)
-    ))
-
-
-def prochain_offset(mesures, reference, pas_deg):
-    """Affiner sur la grille en dixièmes, sans répéter un offset déjà mesuré."""
-    origine = round(reference * 10)
-    pas = round(pas_deg * 10)
-    signes = {
-        round(offset * 10): median(scores) if min(scores) * max(scores) >= 0 else 0.0
-        for offset, scores in mesures.items() if scores
-    }
-    meilleur = round(meilleur_offset(mesures, reference) * 10)
-    limites = sorted(signes)
-    intervalles = sorted(
-        ((a, b) for a, b in zip(limites, limites[1:]) if signes[a] * signes[b] < 0),
-        key=lambda bornes: (abs(sum(bornes) / 2 - meilleur), bornes[1] - bornes[0]),
-    )
-    for a, b in intervalles:
-        premier = origine + ((a - origine) // pas + 1) * pas
-        grille = range(premier, b, pas)
-        if grille:
-            return min(grille, key=lambda offset: abs(2 * offset - (a + b))) / 10
-    voisins = [offset for offset in (meilleur - pas, meilleur + pas)
-               if -250 <= offset <= 250 and offset not in signes]
-    return min(voisins, key=lambda offset: abs(offset - origine)) / 10 if voisins else None
-
-
 class MesureDirection(EssaiRectiligne):
     def __init__(self, nom_noeud, valeurs_initiales):
         defaults = {

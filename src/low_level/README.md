@@ -186,10 +186,25 @@ arrêt compris.
 ros2 run low_level calibration_direction.py --ros-args -p profil:=Sorbonne1
 ```
 
-**Entrée** lance, met en pause ou reprend l’essai après repositionnement
-et immobilisation. Le nœud combine les mesures de la fourche et du
-gyroscope pour comparer les offsets avant et arrière. Par défaut, il
-affine les candidats par pas de 0,2°. **q** arrête le véhicule et
+**Entrée** lance, suspend ou reprend après immobilisation et repositionnement.
+Le nœud commence par la référence du YAML de chaque sens (à défaut, le profil
+actif), puis compare les voisins et affine par pas de 0,2°. Chaque offset
+différent de la valeur active est temporaire. Le bridge rétablit le profil
+précédent entre les passages et après interruption. Attendre son acquittement.
+
+Les comparaisons et affinages utilisent au plus 1,5 m par branche
+(`distance_comparaison_m`), arrêt compris. Les vérifications finales passent
+automatiquement à 3,5 m (`distance_max_m`) après les deux recherches.
+Prévoir la piste entière avant le premier départ.
+
+À la limite de cap (25°), la voiture s’arrête. Le candidat est exclu des
+répétitions et de l’enregistrement. À partir de 0,35 m de mesure utile,
+le signe de sa dérive aide à choisir le prochain pas. Replacer la voiture
+puis appuyer sur **Entrée**. Une perte de télémétrie ou une pause manuelle
+ne pénalise pas le candidat. Si tous les offsets d’un sens sont écartés,
+vérifier le montage et les références avant une nouvelle série.
+
+**q** arrête le véhicule et
 enregistre dans le YAML les meilleurs offsets mesurés après
 acquittement, y compris les résultats provisoires en cas de sortie
 anticipée. **Ctrl+C** quitte sans écrire le YAML.

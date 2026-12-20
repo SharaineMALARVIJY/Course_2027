@@ -1,0 +1,63 @@
+"""Recherche des offsets sans ROS ni véhicule."""
+from pathlib import Path
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'low_level'))
+from modules.offsets import SerieDirection
+
+
+def serie(raffinements=0, repetitions=1):
+    return SerieDirection('avant', -3.5, dict(
+        variations_deg=[-1, 0, 1], repetitions=repetitions,
+        pas_fin_deg=0.2, raffinements=raffinements))
+
+
+class TestOffsets(unittest.TestCase):
+    def test_reference_en_premier(self):
+        self.assertEqual(list(serie().passages), [-3.5, -4.5, -2.5])
+
+    def test_cap_ecarte_toutes_les_repetitions(self):
+        s = serie(repetitions=2)
+        s.ajouter(None, 2, rejet=True)
+        self.assertEqual(list(s.passages), [-4.5, -2.5] * 2)
+        self.assertIsNone(s.meilleur())
+
+    def test_borne_de_signe_non_eligible(self):
+        s = serie(raffinements=1)
+        s.ajouter(1., 2)
+        s.ajouter(-0.2, 2, rejet=True)
+        suivant = s.ajouter(2., 2)
+        self.assertTrue(-4.5 < suivant < -3.5)
+        self.assertEqual(s.meilleur(), -3.5)
+
+    def test_rejet_apres_mesure_valide(self):
+        s = serie(repetitions=2)
+        for valeur in (0., 1., 2.):
+            s.ajouter(valeur, 2)
+        s.ajouter(8., 2, rejet=True)
+        self.assertEqual(s.meilleur(), -4.5)
+        self.assertNotIn(-3.5, s.passages)
+
+    def test_aucun_candidat(self):
+        s = serie(raffinements=3)
+        for _ in range(3):
+            s.ajouter(None, 2, rejet=True)
+        self.assertEqual(s.phase, 'echec')
+        self.assertIsNone(s.meilleur())
+        self.assertFalse(s.passages)
+
+    def test_verification_interrompue(self):
+        s = serie()
+        for valeur in (0., 1., 2., 0.1):
+            s.ajouter(valeur, 2)
+        s.ajouter(10., 2, rejet=True)
+        self.assertEqual(list(s.passages), [-4.5, -4.5])
+        self.assertEqual(s.verifications, [])
+        s.ajouter(1., 2)
+        s.ajouter(1., 2)
+        self.assertEqual(s.phase, 'terminee')
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -5,79 +5,38 @@ from collections import deque
 import math
 import os
 import select
-from statistics import median
 import time
+
+import yaml
 
 from std_srvs.srv import Trigger
 
 from modules.direction import (
-    MesureDirection, DISTANCE_DEPART_M, DISTANCE_MESURE_M, meilleur_offset, prochain_offset,
+    MesureDirection, DISTANCE_DEPART_M, DISTANCE_MESURE_M,
 )
 from modules.essai_rectiligne import lancer_interactif
-
-
-class SerieDirection:
-    def __init__(self, sens, reference, reglages):
-        self.champ = f'direction_offset_{sens}_deg'
-        self.reference = reference
-        candidats = [round(reference + variation, 1) for variation in reglages['variations_deg']]
-        if any(not -25 <= offset <= 25 for offset in candidats):
-            raise ValueError(f'Offsets candidats hors plage pour la marche {sens}')
-        self.mesures = {offset: [] for offset in candidats}
-        self.passages = deque(candidats * reglages['repetitions'])
-        self.verifications = []
-        self.phase = 'comparaison'
-        self.essais_fins_restants = reglages['raffinements']
-        self.pas_fin = reglages['pas_fin_deg']
-        self.repetitions = reglages['repetitions']
-
-
-    def meilleur(self):
-        return meilleur_offset(self.mesures, self.reference)
-
-    def ajouter(self, score, repetitions_verification):
-        offset = self.passages.popleft()
-        if self.phase != 'verification':
-            self.mesures[offset].append(score)
-            if not self.passages:
-                candidat = (prochain_offset(self.mesures, self.reference, self.pas_fin)
-                            if self.essais_fins_restants else None)
-                if candidat is not None:
-                    self.essais_fins_restants -= 1
-                    self.phase = 'raffinement'
-                    self.mesures[candidat] = []
-                    self.passages.extend([candidat] * self.repetitions)
-                    return candidat
-                self.phase = 'verification'
-                self.passages.extend([self.meilleur()] * repetitions_verification)
-        else:
-            self.verifications.append(score)
-            if not self.passages:
-                self.phase = 'terminee'
-        return None
-
-    def decrire(self, tolerance):
-        offset = self.meilleur()
-        if offset is None:
-            return 'aucun offset mesuré'
-        infos = f'{offset:+.1f}°, rotation médiane {median(self.mesures[offset]):+.2f}°/m'
-        if self.verifications:
-            essais = ', '.join(f'{score:+.2f}' for score in self.verifications)
-            infos += f', vérifications {essais}°/m'
-            if self.phase == 'terminee':
-                valide = all(abs(score) <= tolerance for score in self.verifications)
-                infos += ', validé' if valide else ', hors tolérance'
-        return infos
+from modules.offsets import SerieDirection
 
 
 class CalibrationDirection(MesureDirection):
     def __init__(self, clavier=None):
         super().__init__('calibration_direction', {
             'sens': 'deux',
+            'distance_comparaison_m': 1.5,
             'cap_max_deg': 25.0,
         })
         if self.reglages['sens'] != 'deux' or not 0 < self.reglages['cap_max_deg'] <= 45:
             raise ValueError('Utiliser sens=deux et cap_max_deg dans ]0, 45]')
+        p = self.reglages
+        self.courte = min(p['distance_comparaison_m'], p['distance_max_m'])
+        if self.courte < DISTANCE_DEPART_M + DISTANCE_MESURE_M + max(
+                self.reserve_arret(p['vitesse'], sens) for sens in ('avant', 'arriere')):
+            raise ValueError('Distance de comparaison trop courte pour la mesure et l’arrêt')
+        self.longue = False
+        self.get_logger().info(f'Comparaison et affinage sur {self.courte:g} m maximum. '
+                               f'Vérifications sur {p["distance_max_m"]:g} m maximum.')
+        self.initial = None
+        self.restauration = False
         self.numero_passage = 0
         self.clavier = clavier
         self.series = {}
@@ -97,7 +56,8 @@ class CalibrationDirection(MesureDirection):
             super().journal_passage(message, normal)
 
     def disponible(self):
-        return self.x if self.arriere else self.reglages['distance_max_m'] - self.x
+        limite = self.reglages['distance_max_m'] if self.longue else self.courte
+        return self.x if self.arriere else limite - self.x
 
     def armer(self, request, response):
         if self.etat != 'attente' or self.action is not None:
@@ -110,17 +70,25 @@ class CalibrationDirection(MesureDirection):
             response.message = 'Comparaison terminée. Appuyer sur q pour enregistrer.'
             return response
         if not self.series:
-            p = self.profil['parametres']
+            actif = self.profil['parametres']
+            # Un ancien essai peut avoir laissé des offsets provisoires dans le bridge.
             try:
+                sauvegarde = yaml.safe_load(self.yaml_profil)['bridge_stm32']['ros__parameters']
+                p = {**actif, **sauvegarde}
                 self.series = {
                     sens: SerieDirection(sens, p[f'direction_offset_{sens}_deg'], self.reglages)
                     for sens in ('avant', 'arriere')
                 }
-            except ValueError as exc:
+            except (ValueError, KeyError, TypeError, yaml.YAMLError) as exc:
                 response.message = str(exc)
                 return response
             for sens, serie in self.series.items():
+                if serie.reference != actif[serie.champ]:
+                    self.get_logger().warn(f'{sens} : offset actif différent du YAML. Référence prise dans le fichier.')
                 self.get_logger().info(f'{sens} : référence {serie.reference:+.1f}°, candidats {list(serie.mesures)}.')
+        if any(s.phase == 'echec' for s in self.series.values()):
+            response.message = 'Aucun candidat utilisable dans un sens. Contrôler la direction avant de relancer.'
+            return response
         if self.reprendre_origine:
             self.x = self.y = self.cap = 0.0
             self.prochain_sens = 'avant'
@@ -129,8 +97,16 @@ class CalibrationDirection(MesureDirection):
         self.vitesse = (-1 if self.arriere else 1) * self.reglages['vitesse']
         serie = self.series[self.sens]
         self.champ = serie.champ
-        self.phase = serie.phase if serie.passages else 'transit'
-        self.passages = serie.passages if serie.passages else deque([serie.meilleur()])
+        # Les vérifications longues commencent sur une branche avant, une fois
+        # les deux recherches terminées. Entre-temps le côté prêt sert au transit.
+        if not self.arriere and not self.longue and all(
+                s.phase in ('verification', 'terminee') for s in self.series.values()):
+            self.longue = True
+            self.get_logger().info("Comparaisons terminées. Début des vérifications finales.")
+            self.annoncer_distance()
+        transit = serie.phase == 'terminee' or (serie.phase == 'verification' and not self.longue)
+        self.phase = 'transit' if transit else serie.phase
+        self.passages = deque([serie.meilleur()]) if transit else serie.passages
         reserve = self.reserve_arret(abs(self.vitesse), self.sens)
         minimum = reserve + (0.10 if self.phase == 'transit' else DISTANCE_DEPART_M + DISTANCE_MESURE_M)
         if self.disponible() < minimum:
@@ -145,6 +121,36 @@ class CalibrationDirection(MesureDirection):
             self.reprendre_origine = False
             self.enchainer = False
         return response
+
+    def preparer_passage(self, now, response):
+        self.offset = self.passages[0]
+        actuel = self.profil['parametres'][self.champ]
+        if actuel == self.offset:
+            self.demarrer_biais(now)
+        elif not self.modifier_profil.service_is_ready():
+            response.message = 'Service de profil indisponible'
+            return response
+        else:
+            # Un seul offset temporaire à la fois. Le bridge le restaure aussi
+            # si le processus disparaît sans pouvoir terminer la transaction.
+            self.initial = {self.champ: actuel}
+            self.demander_profil({self.champ: self.offset}, now, temporaire=True)
+        response.success = True
+        response.message = f'{self.sens}, {self.phase}, offset {self.offset:+.1f}°'
+        return response
+
+    def restaurer(self):
+        self.restauration = True
+        self.demander_profil(self.initial, time.monotonic(), temporaire=False)
+
+    def interrompre(self, raison):
+        if self.action != 'annuler':
+            self.action = 'annuler'
+            self.enchainer = False
+            if self.etat == 'palier':
+                self.lancer_arret(raison, time.monotonic())
+            elif self.etat in ('attente', 'biais'):
+                self.traiter_arret_operateur()
 
     def telemetrie(self, msg):
         avant, reception, distance = self.mesure, self.reception, self.distance_parcourue
@@ -163,7 +169,7 @@ class CalibrationDirection(MesureDirection):
             self.cap += rotation
 
     def demander_arret(self, action):
-        if self.offsets_a_ecrire is not None or self.action == 'q':
+        if self.offsets_a_ecrire is not None or self.action in ('q', 'annuler'):
             return
         self.action = action
         self.enchainer = False
@@ -185,6 +191,12 @@ class CalibrationDirection(MesureDirection):
         return response
 
     def traiter_arret_operateur(self):
+        if self.initial is not None:
+            self.restaurer()
+            return
+        if self.action == 'annuler':
+            self.etat = 'termine'
+            return
         action, self.action = self.action, None
         offsets = {}
         if action == 'q':
@@ -222,7 +234,16 @@ class CalibrationDirection(MesureDirection):
             self.enregistrer_offsets(offsets)
 
     def demarrer_biais(self, now):
-        if self.offsets_a_ecrire is not None:
+        if self.restauration:
+            self.initial = None
+            self.restauration = False
+            if self.action:
+                self.traiter_arret_operateur()
+            else:
+                self.fin_passage()
+        elif self.action == 'annuler':
+            self.traiter_arret_operateur()
+        elif self.offsets_a_ecrire is not None:
             self.enregistrer_offsets(self.offsets_a_ecrire)
             self.etat = 'termine'
         elif self.action:
@@ -247,7 +268,10 @@ class CalibrationDirection(MesureDirection):
             if not reponse.success:
                 self.get_logger().warn(reponse.message)
         if self.etat != 'palier':
+            biais = self.etat == 'biais'
             super().cycle()
+            if biais and self.etat == 'attente' and self.initial is not None:
+                self.demander_arret('pause')
             return
         now = time.monotonic()
         raison = self.motif_arret(now)
@@ -257,7 +281,8 @@ class CalibrationDirection(MesureDirection):
             raison = 'durée maximale'
         if not raison:
             vitesse = max(abs(self.vitesse), abs(self.mesure.speed_m_s))
-            if self.disponible() <= self.reserve_arret(vitesse, self.sens):
+            limite = self.reglages['distance_max_m'] if self.longue else self.courte
+            if min(self.disponible(), limite - self.distance_parcourue) <= self.reserve_arret(vitesse, self.sens):
                 raison = 'fin de passage'
         if raison:
             self.lancer_arret(raison, now)
@@ -265,12 +290,31 @@ class CalibrationDirection(MesureDirection):
             self.publier(self.vitesse)
 
     def fin_passage(self):
-        if self.annule:
+        if self.initial is not None:
+            self.restaurer()
             return
         if self.action:
             self.traiter_arret_operateur()
             return
         self.etat = 'attente'
+        if self.raison == 'écart de cap maximal':
+            self.reprendre_origine = True
+            self.enchainer = False
+            score = (math.degrees(self.rotation_rad) / self.distance_mesuree
+                     if self.distance_mesuree >= DISTANCE_MESURE_M else None)
+            serie = self.series[self.sens]
+            if self.phase == 'transit':
+                # Un transit emploie le meilleur offset actuel. Ne pas le réutiliser après échec.
+                serie.passages.clear()
+                serie.passages.append(self.offset)
+                serie.phase = 'verification'
+            serie.ajouter(score, self.reglages['verifications'], rejet=True)
+            mesure = f'{score:+.2f}°/m' if score is not None else 'distance de mesure insuffisante'
+            suite = (f'Prochain candidat {self.sens} {serie.passages[0]:+.1f}°.' if serie.passages
+                     else 'Aucun candidat restant dans ce sens.')
+            self.get_logger().warn(f'Limite de cap atteinte à {self.offset:+.1f}° ({mesure}). {suite} '
+                                   'Repositionner avant de reprendre avec Entrée.')
+            return
         if (self.raison != 'fin de passage' or not 0 <= self.x <= self.reglages['distance_max_m']
                 or self.phase != 'transit' and self.distance_mesuree < DISTANCE_MESURE_M):
             self.reprendre_origine = True
@@ -291,10 +335,7 @@ class CalibrationDirection(MesureDirection):
         score = math.degrees(self.rotation_rad) / self.distance_mesuree
         p = self.reglages
         serie = self.series[self.sens]
-        phase = serie.phase
         candidat = serie.ajouter(score, p['verifications'])
-        if phase != 'verification' and serie.phase == 'verification':
-            self.annoncer_distance()
         avant, arriere = (self.series[sens].decrire(p['tolerance_deg_par_m'])
                           for sens in ('avant', 'arriere'))
         suite = f' | Prochain candidat {self.sens} : {candidat:+.1f}°' if candidat is not None else ''
