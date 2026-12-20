@@ -222,6 +222,19 @@ En avant, passage 3 → 4 → 2 au neutre à 1480 µs dès la demande d’arrêt
 
 Sur hôte, 9 261 scénarios combinent trois consignes possibles et sept durées pour chacune des trois phases, puis une demande d’arrêt. Le test vérifie les bornes PWM, les conditions d’entrée en recul, les coupures de frein et le retour au neutre. Il couvre aussi le débordement de l’horloge HAL. Les vitesses injectées ne modélisent pas la mécanique.
 
+### Arrêts sur piste de 4,5 m
+
+Sorbonne1, frein = 1 et watchdog temporaire de 150 ms. La voiture a été replacée au départ entre les passages. Distances estimées par intégration de la vitesse de fourche. Les délais A et P partent de la première trame à consigne nulle.
+
+| Consigne | Vitesse à la coupure | Trajet total | Après coupure | Premier A / P | Variation de cap IMU |
+|---|---:|---:|---:|---:|---:|
+| [2,00 m/s](tests/mesures/arret-avant-178.csv) | 1,782 m/s | 2,79 m | 1,08 m | 1,33 / 1,45 s | +2,99° |
+| [2,48 m/s](tests/mesures/arret-avant-205.csv) | 2,051 m/s | 3,16 m | 1,36 m | 1,50 / 1,62 s | +6,94° |
+
+Les deux passages se terminent en état 2 avec A et P vrais. Toutes les trames après coupure indiquent 1480 µs. Ces essais caractérisent la roue libre. Le frein électrique avant en charge reste à vérifier.
+
+**Dépassement du seuil de cap au second passage.** Le contrôle du script a interrompu le suivi normal environ 0,975 s après la demande d’arrêt, en état 4 à 0,584 m/s. Le traitement de fin d’essai a maintenu la consigne nulle et enregistré le retour au repos. Vérifier la trajectoire et la direction avant un essai plus rapide. La garde de 1,62 m du script était un seuil de déclenchement sur estimation échantillonnée, et non une borne physique. Le trajet estimé avant la première trame à cible nulle a atteint 1,79 m.
+
 ### Validation restante
 
 - [ ] Contrôler au besoin à l’oscilloscope les durées physiques, y compris au démarrage avant télémétrie.
@@ -229,7 +242,8 @@ Sur hôte, 9 261 scénarios combinent trois consignes possibles et sept durées 
 - [x] Simuler les fronts manquants et la rotation pendant le démarrage dans `tests/test_tim6.py`.
 - [ ] Évaluer la détection de panne de fourche sur banc sécurisé avant les essais rapides.
 - [x] Mesurer par la fourche un arrêt autour de 1 m/s en avant et un freinage actif en recul.
-- [ ] Mesurer les arrêts à 2 et 3 m/s sur une piste plus longue, après contrôle de la fourche. Les sorties PWM simulées ne déterminent pas les distances réelles.
+- [x] Observer le retour au neutre après une demande d’arrêt à 2,05 m/s. Dépassement du seuil de cap documenté ci-dessus.
+- [ ] Vérifier la dérive de cap, puis mesurer l’arrêt à 3 m/s sur une piste plus longue après contrôle de la fourche. Les sorties PWM simulées ne déterminent pas les distances réelles.
 
 ## Historique des mesures avant la version à huit états
 
