@@ -136,5 +136,29 @@ int main(void)
         for (int j = 0; j < 8; ++j)
             n += i != j && transitions[i][j] > 0;
     assert(n == 15);
+    // Arrêts synthétiques avec le seuil Sorbonne1 et k = 1.
+    p.pwm_seuil_armement_ar_us = 1425;
+    const int attendu[] = {1480, 1480, 1408};
+    for (int v = 1; v <= 3; v++) {
+        e = (Esc){.etat=ESC_AVANT, .pwm_us=1560};
+        cycle(0, v, 0, ESC_FREIN_AVANT);
+        assert(e.pwm_us == attendu[v-1]);
+    }
+    // Changer seulement la butée arrière ne doit pas affecter l'avant.
+    p.integrale_max_arriere = 1; // Atteindre la saturation avec une consigne de -4.
+    for (int max_ar = 1065; max_ar <= 1100; max_ar += 35) {
+        p.pwm_max_ar_us = max_ar;
+        e = (Esc){.etat=ESC_AVANT};
+        cycle(25, 0, 1, ESC_AVANT);
+        assert(e.pwm_us == 1850 && e.cible == 25);
+        e = (Esc){.etat=ESC_ARRIERE};
+        cycle(-4, 25, 0, ESC_ARRIERE);
+        assert(e.cible == -4 && e.pwm_us == 1480);
+        cycle(-4, 0, 1, ESC_ARRIERE);
+        assert(e.pwm_us < 1370);
+        e.integrale = -.99f;
+        cycle(-4, 0, 1, ESC_ARRIERE);
+        assert(e.pwm_us == max_ar);
+    }
     puts("15 transitions ESC vérifiées");
 }

@@ -101,7 +101,8 @@ Au 17 décembre 2026, compilation ARM et simulations locales réussies, dont 12 
 
 - [x] Recompiler le firmware et le paquet `low_level`, exécuter `python3 ../src/low_level/test/test_braquage.py` depuis `stm32/`, vérifier que ROS 2 trouve les deux exécutables de calibration. Flasher et déployer le bridge ensemble.
 - [x] Sorbonne1 acquitté sur `/bridge_stm32/profil_applique`, refus en mouvement, profil réappliqué après redémarrage du bridge et retour à default_stm32 acquitté à sa fermeture.
-- [ ] Vérifier les valeurs embarquées après démarrage à froid et le rejet de seuils incohérents via le service ROS.
+- [x] Service ROS à l’arrêt. Rejet par le bridge du seuil de préparation à 1430 et 1369 µs et du maximum arrière à 1371 µs. Profil actif inchangé.
+- [ ] Vérifier les valeurs embarquées après démarrage à froid.
 - [ ] Sur banc, vérifier le neutre à 1480 µs, la plage avant 1545–1850 µs, la plage arrière 1370–1065 µs, la saturation du frein à 1065 µs (ancienne référence fixe à 1000 µs) et le réarmement de 40 ms au minimum avant. Modifier le maximum arrière seul et contrôler que l’avant ne change pas.
 - [ ] Sans entraîner les roues, vérifier la disparition des plafonds de profil +4/−2 m/s, le rejet hors plage UART, le watchdog et les huit nouveaux identifiants ESC. Comparer les séquences d’inversion et le signe de vitesse aux traces de référence.
 
@@ -191,11 +192,30 @@ Commit `fe64d0e`, profil Sorbonne1 avec diagnostic actif, k = 1, seuil 1425 µs 
 
 **Avant de reprendre la conduite après une interruption**, attendre la confirmation du profil initial. Le délai de découverte DDS varie. Le watchdog moteur ne dépend pas de cette détection.
 
+### Priorité 2 — dynamique sur piste courte
+
+[Huit traces ROS](tests/mesures/ros-dynamique-mae.zip) avec Sorbonne1, frein = 1, watchdog temporaire de 150 ms et diagnostic à environ 40 Hz. La vitesse provient de la fourche. Les distances sont estimées par intégration, sans référence externe. Les états de 20 ms peuvent manquer dans les trames.
+
+| CSV | Essai | Observation |
+|---|---|---|
+| 01–03 | Réduction rapide, arrêt et reprise avant | Sens avant confirmé sur une partie des mesures. Dans 02, A retombe brièvement en 2 avant P, PWM maintenu à 1480 µs. |
+| 04 | Deux allers-retours avec repos entre les sens | Les quatre trajets se terminent en 2 avec A et P. Sens non confirmé sur le dernier recul. |
+| 05 | Deux séries directes +0,28 → −0,30 → +0,28 m/s | Quatre changements de sens commandés, traction dans chaque sens, passage par 7 puis 1 en sortie de recul. |
+| 06 | Annulations et reprises | Annuler en 5 donne 5 → 1 → 2. Interrompre la demande négative après 40 ms en avant donne 3 → 4 → 3. Reprise du recul après 7 → 1 → 2 et nouvelle préparation. |
+| 07 | Recul puis consigne positive de 85 ms et nouvelle demande de recul | Poussée de 1556 µs en 7, puis 7 → 2 → 4 → 2 → 5 → 6. Le recul est préparé de nouveau. |
+| 08 | Consigne de 1 m/s, arrêt à 0,764 m/s | PWM neutre en 4. Environ 0,70 m au total, dont 0,26 m après la première trame en 4. |
+
+**Simulation sur hôte.** Les tests C donnent 1480, 1480 et 1408 µs aux vitesses initiales de 1, 2 et 3 m/s pour une demande d’arrêt. La saturation arrière suit le maximum configuré sans modifier la butée avant. Avec des fronts continus au démarrage, TIM6 retarde le désarmement. Un front pendant l’impulsion ne prolonge pas ses 40 ms.
+
+**Limite de détection.** En simulation, la perte des fronts remet la mesure PI à zéro au deuxième cycle et peut augmenter la traction. A puis P deviennent vrais malgré la consigne positive. Le watchdog coupe à expiration si les commandes cessent. Une fourche en panne avec publication continue reste indétectable par ces seuls indicateurs. Ne pas interpréter A ou P comme une garantie indépendante d’immobilité.
+
 ### Validation restante
 
 - [ ] Contrôler au besoin à l’oscilloscope les durées physiques, y compris au démarrage avant télémétrie.
 - [ ] Mesurer la distance d’arrêt et vérifier le mouvement réel lors des inversions avec une référence externe, notamment autour de 7 → 1 et de la perte de A. La coupure PWM à 0,20 m/s a été observée sur un essai.
-- [ ] Vérifier la réaction aux fronts manquants et à un mouvement pendant le démarrage.
+- [x] Simuler les fronts manquants et la rotation pendant le démarrage dans `tests/test_tim6.py`.
+- [ ] Évaluer la détection de panne de fourche sur banc sécurisé avant les essais rapides.
+- [ ] Mesurer sur piste adaptée les arrêts à 1, 2 et 3 m/s réellement atteints.
 
 ## Historique des mesures avant la version à huit états
 

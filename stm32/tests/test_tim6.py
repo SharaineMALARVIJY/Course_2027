@@ -48,6 +48,36 @@ int main(void){
     now=540; tim6(); assert(!vitesse_mesuree_m_s && !(indicateurs_esc&6));
     now=560; tim6(); assert((indicateurs_esc&6)==2);
     now=720; tim6(); assert((indicateurs_esc&6)==6);
+
+    // La rotation pendant l'initialisation retarde l'impulsion de désarmement.
+    esc=(Esc){.etat=ESC_INITIALISATION};
+    commande_active=0;
+    for(now=0;now<=1200;now+=20){
+        dernier_front_fourche_us=now*1000; front_fourche=1; tim6();
+        assert(esc.etat==ESC_INITIALISATION && pwm==1480);
+    }
+    now=1220; tim6(); now=1240; tim6(); assert(pwm==1480);
+    now=1260; tim6(); assert(esc.etat==ESC_DESARMEMENT && pwm==1545);
+    now=1280; front_fourche=1; dernier_front_fourche_us=1280000; tim6();
+    assert(pwm==1545);
+    now=1300; tim6(); assert(esc.etat==ESC_DESARMEMENT && pwm==1480);
+    now=1320; tim6(); now=1340; tim6(); assert(esc.etat==ESC_NEUTRE);
+
+    // Caractérisation de la perte de fronts sous consigne maintenue.
+    // A peut devenir vrai en traction, sans signaler une panne du capteur.
+    commande_active=1; commande_reception_ms=now=1400; vitesse_consigne_mm_s=500;
+    tim6(); assert(esc.etat==ESC_AVANT);
+    now=1420; front_fourche=1; dernier_front_fourche_us=1420000;
+    vitesse_mesuree_m_s=.4f; tim6();
+    int traction=pwm;
+    now=1440; tim6(); assert(!(indicateurs_esc&2));
+    now=1460; tim6(); assert(!vitesse_mesuree_m_s && pwm>traction);
+    now=1480; tim6(); assert((indicateurs_esc&6)==2 && esc.etat==ESC_AVANT);
+    now=1500; front_fourche=1; dernier_front_fourche_us=1500000;
+    vitesse_mesuree_m_s=.3f; tim6(); assert(!(indicateurs_esc&2));
+    for(now=1520;now<1900;now+=20) tim6();
+    assert(pwm>1480 && (indicateurs_esc&6)==6);
+    now=1900; tim6(); assert(!commande_active && pwm==1480);
 }
 '''
 with tempfile.TemporaryDirectory() as tmp:
