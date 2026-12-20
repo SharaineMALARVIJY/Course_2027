@@ -13,7 +13,7 @@ def meilleur_offset(mesures, reference):
     ))
 
 
-def prochain_offset(mesures, reference, pas_deg, rejetes):
+def prochain_offset(mesures, reference, pas_deg, rejetes, tolerance):
     """Affiner sur la grille en dixièmes, sans répéter un offset déjà mesuré."""
     origine = round(reference * 10)
     pas = round(pas_deg * 10)
@@ -35,6 +35,17 @@ def prochain_offset(mesures, reference, pas_deg, rejetes):
         grille = range(premier, b, pas)
         if grille:
             return min(grille, key=lambda offset: abs(2 * offset - (a + b))) / 10
+    # Si la dérive diminue au bord de la plage sans changer de signe,
+    # élargir d'un degré avant de chercher un dixième près du bord.
+    if len(limites) >= 2 and abs(signes[meilleur]) > tolerance:
+        for bord, interieur, direction in ((limites[0], limites[1], -1),
+                                            (limites[-1], limites[-2], 1)):
+            candidat = bord + 10 * direction
+            if (meilleur == bord and signes[bord] * signes[interieur] > 0
+                    and abs(signes[bord]) < abs(signes[interieur])
+                    and -250 <= candidat <= 250):
+                return candidat / 10
+
     voisins = [offset for offset in (meilleur - pas, meilleur + pas)
                if -250 <= offset <= 250 and offset not in signes]
     return min(voisins, key=lambda offset: abs(offset - origine)) / 10 if voisins else None
@@ -56,6 +67,7 @@ class SerieDirection:
         self.phase = 'comparaison'
         self.essais_fins_restants = reglages['raffinements']
         self.pas_fin = reglages['pas_fin_deg']
+        self.tolerance = reglages['tolerance_deg_par_m']
         self.repetitions = reglages['repetitions']
 
     def meilleur(self):
@@ -82,7 +94,8 @@ class SerieDirection:
             self.phase = 'echec'
             return None
         if self.essais_fins_restants and self.phase != 'verification':
-            candidat = prochain_offset(self.mesures, self.reference, self.pas_fin, self.rejetes)
+            candidat = prochain_offset(
+                self.mesures, self.reference, self.pas_fin, self.rejetes, self.tolerance)
             if candidat is not None:
                 self.essais_fins_restants -= 1
                 self.phase = 'raffinement'

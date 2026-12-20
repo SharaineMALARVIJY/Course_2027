@@ -10,7 +10,7 @@ from modules.offsets import SerieDirection
 def serie(raffinements=0, repetitions=1):
     return SerieDirection('avant', -3.5, dict(
         variations_deg=[-1, 0, 1], repetitions=repetitions,
-        pas_fin_deg=0.2, raffinements=raffinements))
+        pas_fin_deg=0.2, tolerance_deg_par_m=3.0, raffinements=raffinements))
 
 
 class TestOffsets(unittest.TestCase):
@@ -30,6 +30,21 @@ class TestOffsets(unittest.TestCase):
         suivant = s.ajouter(2., 2)
         self.assertTrue(-4.5 < suivant < -3.5)
         self.assertEqual(s.meilleur(), -3.5)
+
+    def test_rejeu_arriere_et_elargissement_borne(self):
+        s = SerieDirection('arriere', -8.1, dict(
+            variations_deg=[-1, 0, 1], repetitions=2, pas_fin_deg=0.2,
+            tolerance_deg_par_m=3.0, raffinements=2))
+        for score in (10.95, 14.00, 6.38, 9.88):
+            s.ajouter(score, 2)
+        s.ajouter(12.56, 2, rejet=True)
+        self.assertEqual(s.ajouter(6.10, 2), -6.1)
+        s.ajouter(4., 2)
+        self.assertEqual(s.ajouter(4., 2), -5.1)
+        s.ajouter(3.1, 2)
+        self.assertIsNone(s.ajouter(3.1, 2))
+        self.assertEqual(s.phase, 'verification')
+        self.assertEqual(s.meilleur(), -5.1)
 
     def test_rejet_apres_mesure_valide(self):
         s = serie(repetitions=2)

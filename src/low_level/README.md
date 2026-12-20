@@ -188,7 +188,10 @@ ros2 run low_level calibration_direction.py --ros-args -p profil:=Sorbonne1
 
 **Entrée** lance, suspend ou reprend après immobilisation et repositionnement.
 Le nœud commence par la référence du YAML de chaque sens (à défaut, le profil
-actif), puis compare les voisins et affine par pas de 0,2°. Chaque offset
+actif), puis compare les voisins et affine par pas de 0,2°. Si la dérive dépasse
+encore la tolérance et diminue au bord de la plage testée, le nœud peut
+explorer 1° plus loin sur un trajet court. Chaque nouveau candidat compte
+dans le budget d’affinage et reste dans la plage autorisée de ±25°. Chaque offset
 différent de la valeur active est temporaire. Le bridge rétablit le profil
 précédent entre les passages et après interruption. Attendre son acquittement.
 
