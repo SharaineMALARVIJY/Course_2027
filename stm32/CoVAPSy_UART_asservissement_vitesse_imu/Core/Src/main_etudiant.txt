@@ -1,0 +1,539 @@
+/* USER CODE BEGIN Header */
+/**
+  ******************************************************************************
+  * @file           : main.c
+  * @brief          : Main program body
+  ******************************************************************************
+  * @attention
+  *
+  * Copyright (c) 2023 STMicroelectronics.
+  * All rights reserved.
+  *
+  * This software is licensed under terms that can be found in the LICENSE file
+  * in the root directory of this software component.
+  * If no LICENSE file comes with this software, it is provided AS-IS.
+  *
+  ******************************************************************************
+  */
+/* USER CODE END Header */
+/* Includes ------------------------------------------------------------------*/
+#include "main.h"
+#include "tim.h"
+#include "usart.h"
+#include "gpio.h"
+
+/* Private includes ----------------------------------------------------------*/
+/* USER CODE BEGIN Includes */
+#include "CoVAPSy_buzzer.h"
+#include <string.h>
+
+/* USER CODE END Includes */
+
+/* Private typedef -----------------------------------------------------------*/
+/* USER CODE BEGIN PTD */
+
+/* USER CODE END PTD */
+
+/* Private define ------------------------------------------------------------*/
+/* USER CODE BEGIN PD */
+#define BP_ENFONCE 0
+#define BP_RELACHE 1
+#define DISTANCE_1_TOUR_AXE_TRANSMISSION_MM 79
+
+/* USER CODE END PD */
+
+/* Private macro -------------------------------------------------------------*/
+/* USER CODE BEGIN PM */
+
+/* USER CODE END PM */
+
+/* Private variables ---------------------------------------------------------*/
+
+/* USER CODE BEGIN PV */
+uint8_t caractere_recu;
+float vitesse_mesuree_m_s = 0;
+float vitesse_consigne_m_s = 0;
+int32_t vitesse_consigne_mm_s = 0;
+int32_t vitesse_mesuree_mm_s = 0;
+int32_t direction_consigne_deg = 0;
+float Kp = 0.2;
+float Ti = 0.2;
+float Tesur2Ti=0;
+float echelon_consigne_m_s = 2;
+float echelon_commande = 0.0;
+float commande;
+uint32_t echelon = 0;
+uint8_t drapeau;
+char message[15];
+int32_t direction_recu=0;
+int32_t vitesse_recu=0;
+uint32_t chien_de_garde=0;
+
+/* USER CODE END PV */
+
+/* Private function prototypes -----------------------------------------------*/
+void SystemClock_Config(void);
+/* USER CODE BEGIN PFP */
+void cmd_vitesse_0_1(float commande_0_1);
+int AX12_SetGoal(int degrees);
+int AX12_write(int ID, int start, int bytes, char* data);
+/* USER CODE END PFP */
+
+/* Private user code ---------------------------------------------------------*/
+/* USER CODE BEGIN 0 */
+
+/* USER CODE END 0 */
+
+/**
+  * @brief  The application entry point.
+  * @retval int
+  */
+int main(void)
+{
+
+  /* USER CODE BEGIN 1 */
+
+	uint32_t bp1,bp2,bp1_old=0,bp2_old=0;
+	echelon = 0.5;
+	Tesur2Ti = 20e-3/(2*Ti);
+	uint32_t vitesse_a_envoyer,vitesse_recue;
+	int32_t   direction_consigne_deg_old = 0;
+  /* USER CODE END 1 */
+
+  /* MCU Configuration--------------------------------------------------------*/
+
+  /* Reset of all peripherals, Initializes the Flash interface and the Systick. */
+  HAL_Init();
+
+  /* USER CODE BEGIN Init */
+
+  /* USER CODE END Init */
+
+  /* Configure the system clock */
+  SystemClock_Config();
+
+  /* USER CODE BEGIN SysInit */
+
+  /* USER CODE END SysInit */
+
+  /* Initialize all configured peripherals */
+  MX_GPIO_Init();
+  MX_TIM1_Init();
+  MX_TIM2_Init();
+  MX_TIM4_Init();
+  MX_USART1_UART_Init();
+  MX_TIM6_Init();
+  MX_USART2_UART_Init();
+  MX_TIM7_Init();
+  /* USER CODE BEGIN 2 */
+  HAL_TIM_Base_Start_IT(&htim2);
+  HAL_TIM_IC_Start_IT(&htim2, TIM_CHANNEL_1);
+  HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_1);
+  HAL_TIM_PWM_Start(&htim1, TIM_CHANNEL_4);
+  HAL_UART_Receive_IT(&huart2,&caractere_recu,1);
+  vitesse_consigne_m_s=0.0;
+  direction_consigne_deg=0;
+  cmd_vitesse_0_1(0);
+  HAL_TIM_Base_Start_IT(&htim6);
+  echelon = 0;
+  buzzer_start();
+//  buzzer_gamme();
+  /* USER CODE END 2 */
+
+  /* Infinite loop */
+  /* USER CODE BEGIN WHILE */
+
+  uint8_t Test[] = "Consigne du type v(vitesse)d(direction)\r avec vitesse sur 5 caracteres et offset de 4000 et direction sur 3 v05000d100\r\n"; //Data to send
+  HAL_UART_Transmit(&huart2,Test,sizeof(Test),10);// Sending in normal mode
+  HAL_Delay(1000);
+
+  while (1)
+  {
+
+	  bp1 = HAL_GPIO_ReadPin(BP1_GPIO_Port, BP1_Pin);
+	  bp2 = HAL_GPIO_ReadPin(BP2_GPIO_Port, BP2_Pin);
+	  if((bp1 == BP_ENFONCE) && (bp1_old == BP_RELACHE))
+	  {
+		//cmd_vitesse_0_1(0.1);
+		//vitesse_consigne_mm_s = 1000;
+		//direction_consigne_deg=10;
+		//__HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, vitesse_consigne_mm_s);
+	  }
+	  if((bp2 == BP_ENFONCE) && (bp2_old == BP_RELACHE))
+	  {
+		  //cmd_vitesse_0_1(0);
+		  //direction_consigne_deg=0;
+		  //vitesse_consigne_mm_s = 0;
+		  //__HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, 1500);
+	  }
+	  vitesse_a_envoyer = vitesse_mesuree_mm_s;
+
+	  vitesse_consigne_m_s = ((int32_t)vitesse_consigne_mm_s)/1000.0;
+
+
+//	  if(direction_consigne_deg != direction_consigne_deg_old)
+//		  {
+		  AX12_SetGoal((int)direction_consigne_deg);
+		  HAL_Delay(5);
+		  //direction_consigne_deg_old = direction_consigne_deg;
+//		  }
+	  //TXBuffer 0 et 1 : vitesse_mm_s 2 et 3 direction
+	  //RXBuffer 0 et 1 : vitesse_mesuree en mm_s
+
+	  bp1_old = bp1;
+	  bp2_old = bp2;
+
+
+    /* USER CODE END WHILE */
+
+    /* USER CODE BEGIN 3 */
+  }
+  /* USER CODE END 3 */
+}
+
+/**
+  * @brief System Clock Configuration
+  * @retval None
+  */
+void SystemClock_Config(void)
+{
+  RCC_OscInitTypeDef RCC_OscInitStruct = {0};
+  RCC_ClkInitTypeDef RCC_ClkInitStruct = {0};
+
+  /** Configure the main internal regulator output voltage
+  */
+  HAL_PWREx_ControlVoltageScaling(PWR_REGULATOR_VOLTAGE_SCALE1_BOOST);
+
+  /** Initializes the RCC Oscillators according to the specified parameters
+  * in the RCC_OscInitTypeDef structure.
+  */
+  RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSI;
+  RCC_OscInitStruct.HSIState = RCC_HSI_ON;
+  RCC_OscInitStruct.HSICalibrationValue = RCC_HSICALIBRATION_DEFAULT;
+  RCC_OscInitStruct.PLL.PLLState = RCC_PLL_ON;
+  RCC_OscInitStruct.PLL.PLLSource = RCC_PLLSOURCE_HSI;
+  RCC_OscInitStruct.PLL.PLLM = RCC_PLLM_DIV4;
+  RCC_OscInitStruct.PLL.PLLN = 85;
+  RCC_OscInitStruct.PLL.PLLP = RCC_PLLP_DIV2;
+  RCC_OscInitStruct.PLL.PLLQ = RCC_PLLQ_DIV2;
+  RCC_OscInitStruct.PLL.PLLR = RCC_PLLR_DIV2;
+  if (HAL_RCC_OscConfig(&RCC_OscInitStruct) != HAL_OK)
+  {
+    Error_Handler();
+  }
+
+  /** Initializes the CPU, AHB and APB buses clocks
+  */
+  RCC_ClkInitStruct.ClockType = RCC_CLOCKTYPE_HCLK|RCC_CLOCKTYPE_SYSCLK
+                              |RCC_CLOCKTYPE_PCLK1|RCC_CLOCKTYPE_PCLK2;
+  RCC_ClkInitStruct.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK;
+  RCC_ClkInitStruct.AHBCLKDivider = RCC_SYSCLK_DIV1;
+  RCC_ClkInitStruct.APB1CLKDivider = RCC_HCLK_DIV1;
+  RCC_ClkInitStruct.APB2CLKDivider = RCC_HCLK_DIV1;
+
+  if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_4) != HAL_OK)
+  {
+    Error_Handler();
+  }
+}
+
+/* USER CODE BEGIN 4 */
+int AX12_SetGoal(int degrees) {
+
+    char data[2];
+
+    //short goal = 445 - degrees*4.7; //voiture Maxime 360->530.
+    short goal = 512 - degrees*7.08; //voiture Mathis
+    //short goal = 435 - degrees*4.6; //voiture Florian (voitureenfant5)
+
+    data[0] = goal & 0xff; // bottom 8 bits
+    data[1] = goal >> 8;   // top 8 bits
+    int AX12_REG_GOAL_POSITION=30;
+
+    // write the packet, return the error code
+    int rVal =AX12_write(1, AX12_REG_GOAL_POSITION, 2, data);
+
+    /*if (flags == 1) {
+        // block until it comes to a halt
+        while (AX12_isMoving()) {}
+    }*/
+    return(rVal);
+}
+
+int AX12_write(int ID, int start, int bytes, char* data) {
+// 0xff, 0xff, ID, Length, Intruction(write), Address, Param(s), Checksum
+
+    char sum = 0;
+    char Status[6];
+    char TxBuf[16];
+
+    // Build the TxPacket first in RAM, then we'll send in one go
+
+    TxBuf[0] = 0xff;
+    TxBuf[1] = 0xff;
+
+    // ID
+    TxBuf[2] = ID;
+    sum += TxBuf[2];
+
+    // packet Length
+    TxBuf[3] = 3+bytes;
+    sum += TxBuf[3];
+
+    // Instruction
+    /*if (flag == 1) {
+        TxBuf[4]=0x04;
+        sum += TxBuf[4];
+    } else {
+        TxBuf[4]=0x03;
+        sum += TxBuf[4];
+    }*/
+    TxBuf[4]=0x03;
+    sum += TxBuf[4];
+    // Start Address
+    TxBuf[5] = start;
+    sum += TxBuf[5];
+    // data
+    for (uint8_t i=0; i<bytes ; i++) {
+        TxBuf[6+i] = data[i];
+        sum += TxBuf[6+i];
+    }
+    // checksum
+    TxBuf[6+bytes] = 0xFF - sum;
+	//HAL_UART_Transmit_DMA(&huart1, (uint8_t *)TxBuf, 9);
+    // Transmit the packet in one burst with no pausing
+    HAL_UART_Transmit(&huart1, (uint8_t *)TxBuf, 7+bytes,500);
+
+    // make sure we have a valid return
+    Status[4]=0x00;
+
+    return(Status[4]); // return error code
+}
+
+
+void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
+{
+	static uint8_t etat=1;
+	//static uint32_t vitesse_recu=0;
+	//static int32_t direction_recu=0;
+	static int erreur=0;
+	static uint32_t cpt=0;
+
+
+	HAL_UART_Receive_IT(&huart2,&caractere_recu,1);
+	if(caractere_recu=='\r') {
+		strcat(message,&caractere_recu);
+		if (cpt!=3) erreur=1;//3 caractère pour la direction
+		if (erreur==1){
+			uint8_t Testbis[20]= "Erreur ";
+			strcat(Testbis,message);
+			HAL_UART_Transmit(&huart2,Testbis,sizeof(Testbis),10);// Sending in normal mode
+			uint8_t Test[] = "\r\nConsigne du type v(vitesse)d(direction)\r avec direction et vitesse sur 5 caractères\r\n"; //Data to send
+			HAL_UART_Transmit(&huart2,Test,sizeof(Test),10);// Sending in normal mode
+			vitesse_recu=4000;
+			direction_recu=90;
+		}
+		else chien_de_garde=0;
+		vitesse_consigne_mm_s=vitesse_recu-4000;
+		direction_consigne_deg=direction_recu-90;
+		vitesse_recu=0;
+		direction_recu=0;
+		message[0]='\0';
+		erreur=0;
+		cpt=0;
+	}
+	else if(caractere_recu=='v') {
+		etat=1;
+		strcat(message,&caractere_recu);
+	}
+	else if (caractere_recu=='d') {
+		etat=0;
+		strcat(message,&caractere_recu);
+		if (cpt!=5) erreur=1;//5 caractère pour la vitesse
+		cpt=0;
+	}
+	else{
+		cpt++;
+		if (etat==0){
+			direction_recu=direction_recu*10+caractere_recu-'0';
+		}
+		else{
+			vitesse_recu=vitesse_recu*10+caractere_recu-'0';
+		}
+		strcat(message,&caractere_recu);
+	}
+
+}
+
+
+void cmd_vitesse_0_1(float commande_0_1)
+{
+	uint32_t dc; //min 1560 et max 1720
+	if (commande_0_1 == 0.0)
+	{
+		dc=1480; //valeur vaoiture maxime (1500 sinon)
+	}
+	else if (commande_0_1 > 0.0)
+	{
+		dc = 1555 + commande_0_1*(1800-1555);//1560 valeur voiture maxime (1720 1570 sinon)
+	}										//1555 pour voitureMathis
+	else if (commande_0_1 < 0.0)
+	{
+		dc = 1400 + commande_0_1*(1800-1555);//valeur vaoiture maxime (1430 et 1570 sinon)
+	}
+	dc=dc<1000?1000:dc;
+	dc=dc>2000?2000:dc;
+	__HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, dc);
+}
+
+
+void HAL_TIM_IC_CaptureCallback(TIM_HandleTypeDef* htim)
+{
+	static uint32_t mesure_precedente_us=0, mesure_us, indice=0, i;
+	static uint32_t tableau_intervalles_us[16]={};
+	static float coefficient_distance_par_intervalle_us = DISTANCE_1_TOUR_AXE_TRANSMISSION_MM *1000 / 16.0;
+	static uint32_t somme_intervalles_us = 0;
+	uint32_t nb_intervalles=0;
+	//HAL_GPIO_WritePin(LED1_GPIO_Port, LED1_Pin,1);
+	mesure_us = __HAL_TIM_GET_COMPARE(&htim2, TIM_CHANNEL_1); // ou TIM2->CCR1
+	if((mesure_us-mesure_precedente_us) >= 300) //si mesure cohérente (pas un glitch):
+	{
+		if((mesure_us > (mesure_precedente_us+100000)) || ((mesure_us-100000) > mesure_precedente_us)) //cas d'un nouveau départ
+		{
+			for(indice=0;indice<16;indice++)
+			{
+				tableau_intervalles_us[indice] = 0;
+			}
+			indice=0;
+		}
+		else //cas où on tourne depuis plus d'un intervalle
+		{
+			drapeau = 1;
+			tableau_intervalles_us[indice] = mesure_us - mesure_precedente_us; //on sauvegarde la nouvelle mesure dans le tableau
+			//On fait une moyenne sur 10 ms au plus ou 16 valeurs.
+			somme_intervalles_us = 0;
+			i= indice;
+			do{
+				if(tableau_intervalles_us[i]==0)
+						break;
+				somme_intervalles_us += tableau_intervalles_us[i];
+				i = (i - 1)%16;
+				nb_intervalles++;
+			}while ((somme_intervalles_us<10000) && (nb_intervalles < 16));
+			indice = (indice+1)%16; // on incrémente l'indice avec retour à 0 pour indice = 16
+			vitesse_mesuree_m_s = coefficient_distance_par_intervalle_us * nb_intervalles / somme_intervalles_us;
+			vitesse_mesuree_mm_s = 1000*vitesse_mesuree_m_s;
+		}
+		mesure_precedente_us = mesure_us;
+	}
+	//HAL_GPIO_WritePin(LED1_GPIO_Port, LED1_Pin,0);
+}
+
+void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef* htim)
+{
+	chien_de_garde++;
+
+	float mesure, consigne, erreur ;
+	static float commande_ancien, erreur_ancien;
+	static uint32_t drapeau_recule = 0;
+	static uint32_t voiture_semble_arretee = 0;
+	HAL_GPIO_WritePin(LED2_GPIO_Port, LED2_Pin,1);
+
+
+	//Pour aller à 0.1 m/s, il faudrait remettre la vitesse à 0 si arrêt chaque 2 cycles
+	//A 0.1 m/s il y a 30 ms entre deux fronts.
+	if (drapeau == 1)
+	{
+		drapeau = 0;
+		mesure = vitesse_mesuree_m_s;
+		voiture_semble_arretee = 0;
+	}
+	else if (voiture_semble_arretee == 0 ) //la voiture n'a pas envoye de mesure depuis 1 cycle = 20ms
+	{
+		drapeau = 0;
+		mesure = vitesse_mesuree_m_s;
+		voiture_semble_arretee = 1;
+	}
+	else //la voiture n'a pas envoye de mesure depuis 2 cycles = 40ms
+	{
+		mesure = 0;
+		vitesse_mesuree_m_s=0;
+		vitesse_mesuree_mm_s = 1000* vitesse_mesuree_m_s;
+		erreur_ancien = 0;
+		commande_ancien = 0;
+		voiture_semble_arretee = 1;
+	}
+
+
+	consigne = vitesse_consigne_m_s;
+	if (chien_de_garde>=100) consigne=0; //100 equivalent à 2 secondes
+
+	erreur = consigne - mesure;
+	commande = commande_ancien + Kp*(1+Tesur2Ti)*erreur + Kp*(Tesur2Ti-1)*erreur_ancien;
+	//commande = commande_ancien + Kp*(1+2*Tesur2Ti)*erreur - Kp*erreur_ancien;
+	//commande=Kp*erreur;
+
+	if ((consigne<0) && drapeau_recule < 10){
+		cmd_vitesse_0_1(-10.0);
+		drapeau_recule++;
+	}
+	else if ((consigne<0) && (drapeau_recule>=10) && (drapeau_recule<20)) {
+		drapeau_recule++;
+		cmd_vitesse_0_1(0);
+	}
+	else if (consigne<0 && drapeau_recule==20){
+		commande=-0.1;
+		cmd_vitesse_0_1(commande);
+	}
+	else if ((consigne >=0)&&(drapeau_recule==20)&&(vitesse_mesuree_mm_s!=0)){
+		commande=0;
+		cmd_vitesse_0_1(commande);
+	}
+	else if((consigne >=0) && (drapeau_recule > 0) && (vitesse_mesuree_mm_s==0)){
+		commande=0;
+		cmd_vitesse_0_1(commande);
+		drapeau_recule--;
+	}
+	else{
+		cmd_vitesse_0_1(commande);
+		drapeau_recule=0;
+	}
+
+
+	commande_ancien = commande;
+	erreur_ancien = erreur;
+	HAL_GPIO_WritePin(LED2_GPIO_Port, LED2_Pin,0);
+}
+/* USER CODE END 4 */
+
+/**
+  * @brief  This function is executed in case of error occurrence.
+  * @retval None
+  */
+void Error_Handler(void)
+{
+  /* USER CODE BEGIN Error_Handler_Debug */
+  /* User can add his own implementation to report the HAL error return state */
+  __disable_irq();
+  while (1)
+  {
+  }
+  /* USER CODE END Error_Handler_Debug */
+}
+
+#ifdef  USE_FULL_ASSERT
+/**
+  * @brief  Reports the name of the source file and the source line number
+  *         where the assert_param error has occurred.
+  * @param  file: pointer to the source file name
+  * @param  line: assert_param error line source number
+  * @retval None
+  */
+void assert_failed(uint8_t *file, uint32_t line)
+{
+  /* USER CODE BEGIN 6 */
+  /* User can add his own implementation to report the file name and line number,
+     ex: printf("Wrong parameters value: file %s on line %d\r\n", file, line) */
+  /* USER CODE END 6 */
+}
+#endif /* USE_FULL_ASSERT */
