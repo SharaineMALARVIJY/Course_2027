@@ -4,8 +4,8 @@ bridge_stm32:
     direction_centre_deg: 0
     angle_max_gauche_deg: 19.9
     angle_max_droite_deg: -17.4
-    direction_offset_avant_deg: -2.5
-    direction_offset_arriere_deg: -8.1
+    direction_offset_avant_deg: -2.1
+    direction_offset_arriere_deg: -3.9
     direction_gauche_deg: 27  # position du servo pour angle_max_gauche_deg
     direction_droite_deg: -29 # position du servo pour angle_max_droite_deg
     watchdog_ms: 500
