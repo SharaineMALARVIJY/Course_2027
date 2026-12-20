@@ -212,6 +212,12 @@ enregistre dans le YAML les meilleurs offsets mesurés après
 acquittement, y compris les résultats provisoires en cas de sortie
 anticipée. **Ctrl+C** quitte sans écrire le YAML.
 
+Pour comparer uniquement les offsets arrière, lancer le nœud avec `-p sens:=arriere`.
+Les candidats par défaut sont −4,7°, −4,3° et −3,9°, configurables avec
+`candidats_arriere_deg`. Les branches avant servent au transit avec
+l’offset avant du YAML. Seul l’offset arrière peut être enregistré.
+Le bridge doit avoir chargé ce YAML avant le départ.
+
 ## Calibrer la propulsion
 
 Après la direction, sur une zone dégagée avec le bridge actif, lancer

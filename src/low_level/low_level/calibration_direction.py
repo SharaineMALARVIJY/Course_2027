@@ -22,12 +22,15 @@ class CalibrationDirection(MesureDirection):
     def __init__(self, clavier=None):
         super().__init__('calibration_direction', {
             'sens': 'deux',
+            'candidats_arriere_deg': [-4.7, -4.3, -3.9],
             'distance_comparaison_m': 1.5,
             'cap_max_deg': 25.0,
         })
-        if self.reglages['sens'] != 'deux' or not 0 < self.reglages['cap_max_deg'] <= 45:
-            raise ValueError('Utiliser sens=deux et cap_max_deg dans ]0, 45]')
+        if self.reglages['sens'] not in ('deux', 'arriere') or not 0 < self.reglages['cap_max_deg'] <= 45:
+            raise ValueError('Utiliser sens=deux ou sens=arriere, et cap_max_deg dans ]0, 45]')
         p = self.reglages
+        self.arriere_seul = p['sens'] == 'arriere'
+        self.offset_transit_avant = None
         self.courte = min(p['distance_comparaison_m'], p['distance_max_m'])
         if self.courte < DISTANCE_DEPART_M + DISTANCE_MESURE_M + max(
                 self.reserve_arret(p['vitesse'], sens) for sens in ('avant', 'arriere')):
@@ -75,10 +78,16 @@ class CalibrationDirection(MesureDirection):
             try:
                 sauvegarde = yaml.safe_load(self.yaml_profil)['bridge_stm32']['ros__parameters']
                 p = {**actif, **sauvegarde}
-                self.series = {
-                    sens: SerieDirection(sens, p[f'direction_offset_{sens}_deg'], self.reglages)
-                    for sens in ('avant', 'arriere')
-                }
+                if self.arriere_seul:
+                    self.offset_transit_avant = sauvegarde['direction_offset_avant_deg']
+                    self.series = {'arriere': SerieDirection(
+                        'arriere', p['direction_offset_arriere_deg'], self.reglages,
+                        candidats=self.reglages['candidats_arriere_deg'])}
+                else:
+                    self.series = {
+                        sens: SerieDirection(sens, p[f'direction_offset_{sens}_deg'], self.reglages)
+                        for sens in ('avant', 'arriere')
+                    }
             except (ValueError, KeyError, TypeError, yaml.YAMLError) as exc:
                 response.message = str(exc)
                 return response
@@ -86,6 +95,10 @@ class CalibrationDirection(MesureDirection):
                 if serie.reference != actif[serie.champ]:
                     self.get_logger().warn(f'{sens} : offset actif différent du YAML. Référence prise dans le fichier.')
                 self.get_logger().info(f'{sens} : référence {serie.reference:+.1f}°, candidats {list(serie.mesures)}.')
+        if (self.arriere_seul and self.profil['parametres']['direction_offset_avant_deg']
+                != self.offset_transit_avant):
+            response.message = 'Offset avant actif différent du YAML. Redémarrer le bridge avec le profil enregistré.'
+            return response
         if any(s.phase == 'echec' for s in self.series.values()):
             response.message = 'Aucun candidat utilisable dans un sens. Contrôler la direction avant de relancer.'
             return response
@@ -95,8 +108,8 @@ class CalibrationDirection(MesureDirection):
         self.sens = self.prochain_sens
         self.arriere = self.sens == 'arriere'
         self.vitesse = (-1 if self.arriere else 1) * self.reglages['vitesse']
-        serie = self.series[self.sens]
-        self.champ = serie.champ
+        serie = self.series.get(self.sens)
+        self.champ = f'direction_offset_{self.sens}_deg'
         # Les vérifications longues commencent sur une branche avant, une fois
         # les deux recherches terminées. Entre-temps le côté prêt sert au transit.
         if not self.arriere and not self.longue and all(
@@ -104,9 +117,15 @@ class CalibrationDirection(MesureDirection):
             self.longue = True
             self.get_logger().info("Comparaisons terminées. Début des vérifications finales.")
             self.annoncer_distance()
-        transit = serie.phase == 'terminee' or (serie.phase == 'verification' and not self.longue)
-        self.phase = 'transit' if transit else serie.phase
-        self.passages = deque([serie.meilleur()]) if transit else serie.passages
+        if serie is None:
+            self.phase = 'transit'
+            self.passages = deque([self.offset_transit_avant])
+        elif serie.phase == 'terminee' or (serie.phase == 'verification' and not self.longue):
+            self.phase = 'transit'
+            self.passages = deque([serie.meilleur()])
+        else:
+            self.phase = serie.phase
+            self.passages = serie.passages
         reserve = self.reserve_arret(abs(self.vitesse), self.sens)
         minimum = reserve + (0.10 if self.phase == 'transit' else DISTANCE_DEPART_M + DISTANCE_MESURE_M)
         if self.disponible() < minimum:
@@ -302,7 +321,10 @@ class CalibrationDirection(MesureDirection):
             self.enchainer = False
             score = (math.degrees(self.rotation_rad) / self.distance_mesuree
                      if self.distance_mesuree >= DISTANCE_MESURE_M else None)
-            serie = self.series[self.sens]
+            serie = self.series.get(self.sens)
+            if serie is None:
+                self.get_logger().warn('Limite de cap en transit avant. Repositionner avant de reprendre avec Entrée.')
+                return
             if self.phase == 'transit':
                 # Un transit emploie le meilleur offset actuel. Ne pas le réutiliser après échec.
                 serie.passages.clear()
@@ -325,7 +347,7 @@ class CalibrationDirection(MesureDirection):
         if self.phase != 'transit':
             self.noter_passage()
         if all(s.phase == 'terminee' for s in self.series.values()):
-            self.get_logger().info('Les deux séries sont terminées. Appuyer sur q pour enregistrer.')
+            self.get_logger().info('Vérifications terminées. Appuyer sur q pour enregistrer.')
             return
         self.prochain_sens = 'avant' if self.arriere else 'arriere'
         self.enchainer = True
@@ -336,8 +358,9 @@ class CalibrationDirection(MesureDirection):
         p = self.reglages
         serie = self.series[self.sens]
         candidat = serie.ajouter(score, p['verifications'])
-        avant, arriere = (self.series[sens].decrire(p['tolerance_deg_par_m'])
-                          for sens in ('avant', 'arriere'))
+        arriere = self.series['arriere'].decrire(p['tolerance_deg_par_m'])
+        avant = (f'{self.offset_transit_avant:+.1f}° (transit)'
+                 if self.arriere_seul else self.series['avant'].decrire(p['tolerance_deg_par_m']))
         suite = f' | Prochain candidat {self.sens} : {candidat:+.1f}°' if candidat is not None else ''
         self.get_logger().info(
             f'#{self.numero_passage:02d} {self.sens.upper()} {self.phase} '

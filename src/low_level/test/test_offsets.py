@@ -14,6 +14,17 @@ def serie(raffinements=0, repetitions=1):
 
 
 class TestOffsets(unittest.TestCase):
+    def test_candidats_arriere_explicites(self):
+        candidats = [-4.7, -4.3, -3.9]
+        s = SerieDirection('arriere', -8.1, dict(
+            repetitions=2, pas_fin_deg=0.2, tolerance_deg_par_m=3.0, raffinements=5),
+            candidats=candidats)
+        self.assertEqual(list(s.passages), candidats * 2)
+        for score in (3.0, 0.1, -1.0, 3.2, 0.3, -1.1):
+            s.ajouter(score, 2)
+        self.assertEqual(s.phase, 'verification')
+        self.assertEqual(list(s.passages), [-4.3, -4.3])
+
     def test_reference_en_premier(self):
         self.assertEqual(list(serie().passages), [-3.5, -4.5, -2.5])
 

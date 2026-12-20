@@ -1,6 +1,7 @@
 """Sélection des offsets de direction, indépendante de ROS."""
 
 from collections import deque
+import math
 from statistics import median
 
 
@@ -52,20 +53,24 @@ def prochain_offset(mesures, reference, pas_deg, rejetes, tolerance):
 
 
 class SerieDirection:
-    def __init__(self, sens, reference, reglages):
+    def __init__(self, sens, reference, reglages, *, candidats=None):
         self.champ = f'direction_offset_{sens}_deg'
         self.reference = reference
-        candidats = list(dict.fromkeys([reference] + [
-            round(reference + variation, 1) for variation in reglages['variations_deg']
-        ]))
+        explicites = candidats is not None
+        if not explicites:
+            candidats = list(dict.fromkeys([reference] + [
+                round(reference + variation, 1) for variation in reglages['variations_deg']
+            ]))
+        if (not candidats or any(not math.isfinite(offset) or not -25 <= offset <= 25 or
+                                 not math.isclose(offset, round(offset, 1), abs_tol=1e-9)
+                                 for offset in candidats) or len(set(candidats)) != len(candidats)):
+            raise ValueError(f'Offsets candidats invalides ou dupliqués pour la marche {sens}')
         self.rejetes = {}
-        if any(not -25 <= offset <= 25 for offset in candidats):
-            raise ValueError(f'Offsets candidats hors plage pour la marche {sens}')
         self.mesures = {offset: [] for offset in candidats}
         self.passages = deque(candidats * reglages['repetitions'])
         self.verifications = []
         self.phase = 'comparaison'
-        self.essais_fins_restants = reglages['raffinements']
+        self.essais_fins_restants = 0 if explicites else reglages['raffinements']
         self.pas_fin = reglages['pas_fin_deg']
         self.tolerance = reglages['tolerance_deg_par_m']
         self.repetitions = reglages['repetitions']
