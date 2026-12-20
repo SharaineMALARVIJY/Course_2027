@@ -18,7 +18,7 @@ from modules.profil import ecrire_parametres_profil
 class CalibrationDirectionMax(MesureDirection):
     def __init__(self, clavier=None):
         super().__init__('calibration_direction_max', {
-            'empattement_m': 0.257, 'seuil_plateau_deg': 0.3,
+            'empattement_m': 0.257, 'seuil_plateau_deg': 0.3, 'tolerance_mesures_deg': 0.6,
             'marge_depart_deg': 3,
             'limite_gauche_deg': 30, 'limite_droite_deg': -30,
             'distance_max_m': 1.2, 'duree_max_s': 5.0,
@@ -26,8 +26,9 @@ class CalibrationDirectionMax(MesureDirection):
         })
         p = self.reglages
         if not (p['empattement_m'] > 0 and 0 < p['seuil_plateau_deg'] < 1 and
+                p['tolerance_mesures_deg'] > 0 and
                 -30 <= p['limite_droite_deg'] < 0 < p['limite_gauche_deg'] <= 30):
-            raise ValueError('Empattement, seuil ou limites de direction invalides')
+            raise ValueError('Empattement, seuil, tolérance ou limites de direction invalides')
         if not (0 < p['derive_max_m'] < p['distance_max_m'] and
                 0 < p['derive_cap_deg'] < p['cap_max_deg'] <= 180):
             raise ValueError('Vérifier les seuils de dérive et le cap maximal')
@@ -49,6 +50,7 @@ class CalibrationDirectionMax(MesureDirection):
         self.pause = False
         self.create_service(Trigger, '~/enregistrer', self.enregistrer)
         self.get_logger().info(
+            f"Plateau {p['seuil_plateau_deg']:g}° par pas, tolérance entre mesures {p['tolerance_mesures_deg']:g}°. "
             f"Empattement {p['empattement_m']} m. Entrée pour lancer les allers-retours ou faire une pause. "
             "Repositionner après arrêt. q pour valider les deux côtés, Ctrl+C pour annuler.")
 
@@ -66,7 +68,8 @@ class CalibrationDirectionMax(MesureDirection):
                     cote: Balayage(centre, self.reglages[f'limite_{cote}_deg'],
                                    self.reglages['seuil_plateau_deg'],
                                    butee=self.profil['parametres'][f'direction_{cote}_deg'],
-                                   marge=self.reglages['marge_depart_deg'])
+                                   marge=self.reglages['marge_depart_deg'],
+                                   tolerance_mesures_deg=self.reglages['tolerance_mesures_deg'])
                     for cote in ('gauche', 'droite')
                 }
             except ValueError as exc:

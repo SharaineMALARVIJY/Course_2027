@@ -13,7 +13,7 @@ def angle_equivalent(empattement, rotation, distance):
 class Balayage:
     """Un appel par passage validé. Confirmer tout plateau suspect avant de progresser."""
 
-    def __init__(self, centre, limite, seuil, butee=None, marge=3):
+    def __init__(self, centre, limite, seuil, butee=None, marge=3, *, tolerance_mesures_deg=0.6):
         if not -30 <= limite <= 30 or abs(limite - centre) < 2 or not 0 < seuil < 1:
             raise ValueError('Vérifier les limites servo et le seuil du plateau')
         self.signe = 1 if limite > centre else -1
@@ -25,6 +25,9 @@ class Balayage:
             amplitude = min(amplitude, self.signe * (butee - centre))
         self.depart = centre + self.signe * (max(1, amplitude - marge) if butee is not None else 1)
         self.limite = limite
+        if not math.isfinite(tolerance_mesures_deg) or tolerance_mesures_deg <= 0:
+            raise ValueError('La tolérance de répétabilité doit être positive et finie')
+        self.tolerance_mesures_deg = tolerance_mesures_deg
         self.seuil = seuil
         self.recommencer()
 
@@ -65,10 +68,12 @@ class Balayage:
         else:
             self.mesures.append(angle)
             valeurs = sorted(self.mesures)
-            if min(round(b - a, 10) for a, b in zip(valeurs, valeurs[1:])) > self.seuil:
+            ecart_min = min(round(b - a, 10) for a, b in zip(valeurs, valeurs[1:]))
+            if ecart_min > self.tolerance_mesures_deg:
                 if len(valeurs) == 2:
                     return  # Troisième aller-retour à la même position.
-                raise ValueError('Trois mesures sans paire cohérente')
+                raise ValueError(f'Trois mesures sans paire cohérente (écart minimal {ecart_min:.3f}°, '
+                                 f'tolérance {self.tolerance_mesures_deg:g}°)')
             angle = median(valeurs)
             self.mesures.clear()
             if gain(angle) < -self.seuil:

@@ -87,6 +87,33 @@ class TestBraquage(unittest.TestCase):
         self.assertAlmostEqual(essai.precedent, -14.025)
         self.assertIsNone(essai.resultat)
 
+    def test_rejeu_droite_moins_19(self):
+        essai = Balayage(0, -30, 0.3, -21)
+        essai.mesurer(-10.0)  # Référence synthétique au pas précédent.
+        for angle in (-10.04, -10.80, -11.14):
+            self.assertEqual(essai.position, -19)
+            essai.mesurer(angle)
+        self.assertAlmostEqual(essai.precedent, -10.80)
+        self.assertEqual(essai.position, -20)
+        self.assertFalse(essai.mesures)
+
+    def test_tolerance_independante_du_plateau(self):
+        for tolerance in (0.3, 0.6):
+            essai = Balayage(0, 30, 0.3, tolerance_mesures_deg=tolerance)
+            for valeur in (1, 2, 2.2, 2.8):
+                essai.mesurer(valeur)
+            if tolerance == 0.3:
+                self.assertEqual(len(essai.mesures), 2)
+                self.assertEqual(essai.position, 3)
+            else:
+                self.assertEqual(essai.precedent, 2.5)
+                self.assertEqual(essai.position, 4)
+
+    def test_tolerance_invalide(self):
+        for valeur in (0, -1, math.nan, math.inf):
+            with self.assertRaises(ValueError):
+                Balayage(0, 30, 0.3, tolerance_mesures_deg=valeur)
+
     def test_mediane_et_limite(self):
         for signe in (-1, 1):
             essai = Balayage(0, signe * 3, 0.3)
