@@ -23,6 +23,6 @@ bridge_stm32:
     pwm_min_ar_us: 1370
     pwm_max_ar_us: 1065
     pwm_seuil_armement_ar_us: 1425
-    frein: 1.0
+    frein: 2.0
     sonar_actif: false
     telemetrie_debug: false

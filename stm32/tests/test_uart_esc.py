@@ -77,7 +77,7 @@ with tempfile.TemporaryDirectory() as tmp:
     for name in ('default_stm32', 'sorbonne1'):
         data = yaml.safe_load((low / f'config/{name}.yaml').read_text())
         profile = data['bridge_stm32']['ros__parameters']
-        for k in (1., 5., .5):
+        for k in (1., 2., 5., .5):
             assert _envoyer_profil(node, dict(profile, frein=k))
             frame = node._ecrire_trame.call_args.args[0].decode().rstrip()
             assert subprocess.check_output([exe, frame]).decode() == f'{k:.6f} 1065'
