@@ -156,7 +156,7 @@ acceptées par le bridge.
 | `anticipation_facteur` | 0,128 par m/s | Commande ajoutée par m/s de vitesse cible, commune aux deux sens. De 0 à 99,999999. |
 | `anticipation_max` | 0,048 | Plafond de cette anticipation, de 0 à 1 en commande normalisée. |
 | `pwm_seuil_armement_ar_us` | 1425 µs | PWM maximal de préparation du recul. Entier entre `pwm_min_ar_us` et 1429 inclus. Les corrections plus faibles donnent le neutre, sauf demande de recul. |
-| `frein` | 2,0 | Réglage provisoire Sorbonne1, à vérifier sur piste. Le profil embarqué conserve 1,0. Coefficient global k du PI en freinage, de 0,000001 à 5. Les profils avec frein négatif doivent être migrés. |
+| `frein` | 1,0 | Coefficient global k du PI en freinage, de 0,000001 à 5. Les profils avec frein négatif doivent être migrés. |
 | `sonar_actif` | `false` | Active la lecture du SRF10. Booléen. |
 | `telemetrie_debug` | `false` | Ajoute les données de propulsion publiées sur `/stm32_debug`. Booléen. |
 
