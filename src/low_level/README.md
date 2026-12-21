@@ -89,10 +89,22 @@ depuis un autre nœud. La pose du module Pi est celle du repère optique.
 Le champ `launch.sonar.frame_id` désigne le repère du cône sonar, dont
 l’axe X pointe dans la direction de mesure.
 
-Le module Pi utilise `camera_ros`, et la RealSense `realsense2_camera`.
-Leurs dépendances sont nécessaires seulement si le capteur correspondant
-est activé. Vérifier la résolution et les flux disponibles sur le modèle
-monté. Pour le sonar SRF10, `/range` reprend la plage de
+Le module Pi utilise `camera_ros`, importé dans `src/camera_ros` par
+`vcs import`. Sur la Pi Sorbonne1, le module IMX708 utilise la libcamera
+Raspberry Pi déjà installée sous `/usr/local`. Pour compiler le pilote dans
+le workspace avec cette bibliothèque, depuis `~/ros2_ws` :
+
+```sh
+source /opt/ros/jazzy/setup.bash
+PKG_CONFIG_PATH="/usr/local/lib/aarch64-linux-gnu/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" \
+  colcon build --symlink-install --packages-select camera_ros --allow-overriding camera_ros
+source install/setup.bash
+```
+
+La RealSense utilise `realsense2_camera`. Les pilotes caméra sont
+nécessaires seulement si le capteur correspondant est activé. Vérifier
+la résolution et les flux disponibles sur le modèle monté. Pour le sonar
+SRF10, `/range` reprend la plage de
 [covariances_capteurs.yaml](config/covariances_capteurs.yaml) et exclut
 les trames invalides ou hors plage.
 

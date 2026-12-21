@@ -9,3 +9,7 @@ repositories:
     url: https://github.com/realsenseai/realsense-ros.git
     version: ros2-master
     # Révision de la copie récupérée sur la Pi : 9a11121700cb4780e273e34141f6402fe184321d
+  camera_ros:
+    type: git
+    url: https://github.com/christianrauch/camera_ros.git
+    version: 9e94b5b6d6cacbe77dc893d54735f06b4a2fd16f  # 0.8.1

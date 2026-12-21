@@ -13,4 +13,5 @@ doc_perso
 # Pilotes importés par vcs dans le workspace (cf low_level/README.md)
 /src/rplidar_ros/
 /src/realsense-ros/
+/src/camera_ros/
 archive_rosconfr2026
