@@ -69,7 +69,7 @@ class TestNavigationRos(unittest.TestCase):
     def test_range_et_imu(self):
         # Simuler les paramètres transmis par le launch via les arguments ROS du contexte.
         rclpy_args = ['--ros-args', '-r', '__ns:=/test_low_level_navigation',
-                      '-p', 'stm32_sensors:publier_range:=true', '-p', 'stm32_sensors:publier_imu:=true']
+                      '-p', 'publier_range:=true', '-p', 'publier_imu:=true']
         noeud = self.ajouter(Stm32Sensors(cli_args=rclpy_args))
         ranges, imus = [], []
         self.sonde.create_subscription(Range, 'range', ranges.append, qos_profile_sensor_data)
