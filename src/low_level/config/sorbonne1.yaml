@@ -50,7 +50,7 @@ launch:
       frame_id: laser
       scan_mode: Standard
   camera_pi:
-    enabled: false
+    enabled: true
     pose: null
     parameters:
       camera: 0
