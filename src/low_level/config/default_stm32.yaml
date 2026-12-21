@@ -26,3 +26,6 @@ bridge_stm32:
     integrale_max_avant: 1.0
     integrale_max_arriere: 0.30
     frein: 1.0
+
+navigation:
+  empattement_m: 0.257

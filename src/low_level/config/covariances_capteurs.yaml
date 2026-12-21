@@ -74,6 +74,7 @@ fiches_constructeurs:
     source: https://www.robot-electronics.co.uk/products/sensors/ultrasonics/srf10-ultra-small-range-finder.html
     faq_constructeur: https://robot-electronics.co.uk/htm/sonar_faq.htm
     plage_m: [0.03, 6.0]
+    ouverture_nominale_deg: 72.0  # Diagramme SRF10 de la FAQ constructeur.
     pas_sortie_firmware_m: 0.01
     exactitude_indicative_famille_m: [0.03, 0.04]
     variance_distance: null

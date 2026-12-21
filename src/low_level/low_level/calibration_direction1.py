@@ -6,6 +6,7 @@ import os
 import select
 import time
 
+from low_level_configuration import empattement, section
 from std_srvs.srv import Trigger
 import yaml
 
@@ -18,17 +19,18 @@ from modules.profil import ecrire_parametres_profil
 class CalibrationDirectionMax(MesureDirection):
     def __init__(self, clavier=None):
         super().__init__('calibration_direction_max', {
-            'empattement_m': 0.257, 'seuil_plateau_deg': 0.3, 'tolerance_mesures_deg': 0.6,
+            'seuil_plateau_deg': 0.3, 'tolerance_mesures_deg': 0.6,
             'marge_depart_deg': 3,
             'limite_gauche_deg': 30, 'limite_droite_deg': -30,
             'distance_max_m': 1.2, 'duree_max_s': 5.0,
             'derive_max_m': 0.15, 'derive_cap_deg': 10.0, 'cap_max_deg': 110.0,
         })
         p = self.reglages
-        if not (p['empattement_m'] > 0 and 0 < p['seuil_plateau_deg'] < 1 and
+        self.empattement = empattement(section(yaml.safe_load(self.yaml_profil), 'navigation'))
+        if not (0 < p['seuil_plateau_deg'] < 1 and
                 p['tolerance_mesures_deg'] > 0 and
                 -30 <= p['limite_droite_deg'] < 0 < p['limite_gauche_deg'] <= 30):
-            raise ValueError('Empattement, seuil, tolérance ou limites de direction invalides')
+            raise ValueError('Seuil, tolérance ou limites de direction invalides')
         if not (0 < p['derive_max_m'] < p['distance_max_m'] and
                 0 < p['derive_cap_deg'] < p['cap_max_deg'] <= 180):
             raise ValueError('Vérifier les seuils de dérive et le cap maximal')
@@ -51,7 +53,7 @@ class CalibrationDirectionMax(MesureDirection):
         self.create_service(Trigger, '~/enregistrer', self.enregistrer)
         self.get_logger().info(
             f"Plateau {p['seuil_plateau_deg']:g}° par pas, tolérance entre mesures {p['tolerance_mesures_deg']:g}°. "
-            f"Empattement {p['empattement_m']} m. Entrée pour lancer les allers-retours ou faire une pause. "
+            f"Empattement {self.empattement} m. Entrée pour lancer les allers-retours ou faire une pause. "
             "Repositionner après arrêt. q pour valider les deux côtés, Ctrl+C pour annuler.")
 
     def preparer_passage(self, now, response):
@@ -252,7 +254,7 @@ class CalibrationDirectionMax(MesureDirection):
             return
         p = self.reglages
         if not self.arriere:
-            self.angle_aller = angle_equivalent(p['empattement_m'], self.rotation_rad, self.distance_mesuree)
+            self.angle_aller = angle_equivalent(self.empattement, self.rotation_rad, self.distance_mesuree)
             self.cible_retour = self.distance_parcourue + self.residu
             if not self.freinage_retour < self.cible_retour < p['distance_max_m']:
                 self.get_logger().warn('Distance de retour incompatible avec la zone disponible.')
@@ -266,7 +268,7 @@ class CalibrationDirectionMax(MesureDirection):
         self.freinage_retour = min(self.distance_aller / 2, max(0.0, roue_libre))
         diagnostic = 'indisponible'
         if self.distance_mesuree >= DISTANCE_MESURE_M:
-            retour = angle_equivalent(p['empattement_m'], -self.rotation_rad, self.distance_mesuree)
+            retour = angle_equivalent(self.empattement, -self.rotation_rad, self.distance_mesuree)
             diagnostic = f'{retour:+.2f}°'
         essai = self.balayages[self.cote]
         self.get_logger().info(

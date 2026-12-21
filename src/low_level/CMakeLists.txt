@@ -16,13 +16,17 @@ rosidl_generate_interfaces(${PROJECT_NAME}
 install(PROGRAMS
   low_level/bridge_stm32.py
   low_level/odom.py
-  low_level/calibration_direction.py
-  low_level/calibration_direction_max.py
+  low_level/twist_to_ackermann.py
+  low_level/stm32_sensors.py
+  low_level/calibration_direction2.py
+  low_level/calibration_direction1.py
   low_level/calibration_propulsion1.py
   low_level/calibration_propulsion2.py
-  low_level/calibration_propulsion3.py
+  low_level/validation_propulsion.py
   DESTINATION lib/${PROJECT_NAME}
 )
+ament_python_install_module(low_level/low_level_configuration.py)
+
 install(DIRECTORY low_level/modules
   DESTINATION lib/${PROJECT_NAME}
   FILES_MATCHING PATTERN "*.py"
@@ -34,6 +38,8 @@ if(BUILD_TESTING)
   find_package(ament_cmake_pytest REQUIRED)
   ament_add_pytest_test(test_offsets test/test_offsets.py)
   ament_add_pytest_test(test_braquage test/test_braquage.py)
+  ament_add_pytest_test(test_configuration_robot test/test_configuration_robot.py)
+  ament_add_pytest_test(test_navigation_ros test/test_navigation_ros.py)
 endif()
 
 ament_package()

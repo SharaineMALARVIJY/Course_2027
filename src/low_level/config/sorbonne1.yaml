@@ -26,3 +26,48 @@ bridge_stm32:
     frein: 1.0
     sonar_actif: false
     telemetrie_debug: false
+
+navigation:
+  empattement_m: 0.257
+  cmd_vel_topic: cmd_vel
+  odom_source: local
+  scan_source: local
+
+launch:
+  odom: true
+  nav2: false
+  rviz2: false
+  imu: false
+  sonar:
+    frame_id: sonar_link
+    pose: null  # [x, y, z, roll, pitch, yaw] en m et rad, ou TF externe
+  lidar:
+    enabled: true
+    pose: [0.10, 0.0, 0.10, 0.0, 0.0, 3.14159]
+    parameters:
+      serial_port: /dev/serial/by-id/usb-Silicon_Labs_CP2102N_USB_to_UART_Bridge_Controller_c607add61764ef11a62ad8a9c169b110-if00-port0
+      serial_baudrate: 460800
+      frame_id: laser
+      scan_mode: Standard
+  camera_pi:
+    enabled: false
+    pose: null
+    parameters:
+      camera: 0
+      width: 640
+      height: 480
+      frame_id: pi_camera_optical_frame
+      # sensor_mode: "1640:1232"  # choisir parmi les modes exposés par le module
+      # camera_info_url: file:///chemin/vers/calibration.yaml
+  realsense:
+    enabled: false
+    pose: null
+    frame_id: camera_link
+    parameters:
+      # serial_no: "_123456789"  # utile si plusieurs caméras sont branchées
+      enable_color: true
+      enable_depth: true
+      rgb_camera.color_profile: 640x480x30
+      depth_module.depth_profile: 640x480x30
+      align_depth.enable: false
+      pointcloud.enable: false

@@ -2,7 +2,7 @@
 
 `low_level` relie ROS 2 au STM32 par USB série, calcule l’odométrie
 et fournit les outils de calibration. Le lancement complet démarre
-aussi le lidar RPLIDAR C1 et les transformations fixes du véhicule.
+les capteurs et les adaptateurs sélectionnés dans le profil du véhicule.
 
 ## Installer sur la Raspberry Pi
 
@@ -35,11 +35,14 @@ se fait séparément.
 ## Démarrer et vérifier
 
 Brancher le STM32 à la Pi. Le bridge ouvre `/dev/ttyACM0` à
-115200 bauds, en 8N1. Pour lancer le lidar, le bridge et l’odométrie :
+115200 bauds, en 8N1. Pour lancer le véhicule avec la configuration du profil :
 
 ```sh
-ros2 launch low_level car_bringup.launch.py
+ros2 launch low_level car_bringup.launch.py profil:=Sorbonne1
 ```
+
+Le lancement historique avec le lidar et l’odométrie est disponible sous
+`ros2 launch low_level lidar_bringup.launch.py`.
 
 Pour démarrer uniquement le bridge, par exemple lors d’un diagnostic
 série, utiliser cette commande à la place du lancement complet :
@@ -52,12 +55,66 @@ Dans un autre terminal :
 
 ```sh
 ros2 topic hz /stm32
-ros2 topic echo --once /bridge_stm32/profil_applique
+ros2 topic echo --once --qos-durability transient_local /bridge_stm32/profil_applique
 ```
 
 Avec le réglage standard, `/stm32` publie autour de 40 Hz.
 Une fois le profil confirmé, utiliser la [téléopération clavier](../high_level/README.md)
 ou un autre producteur de commandes Ackermann.
+
+## Configurer le lancement et la navigation
+
+Dans le YAML du véhicule, `navigation` et `launch` sont des sections à
+côté de `bridge_stm32`. Elles sont lues sur la Pi. Le STM32 reçoit les
+paramètres du bloc `bridge_stm32.ros__parameters`.
+
+| Clé | Rôle |
+| --- | --- |
+| `navigation.empattement_m` | Empattement commun à la conversion et à la calibration des angles. Sorbonne1 utilise 0,257 m. |
+| `navigation.cmd_vel_topic` | Entrée de l’adaptateur Twist, `cmd_vel` par défaut. |
+| `navigation.odom_source` et `navigation.scan_source` | `local` par défaut, ou `external` si une autre source fournit le topic et ses TF. |
+| `launch.odom` | Lance l’odométrie STM32. Activée par défaut. |
+| `launch.nav2` | Lance uniquement le convertisseur Twist → Ackermann. |
+| `launch.rviz2` | Publie `/range` depuis la télémétrie STM32. Le sonar doit être activé dans le profil STM32 pour obtenir des mesures. |
+| `launch.imu` | Publie le quaternion sous `/imu` quand l’orientation STM32 est valide. Désactivé par défaut. Les vecteurs gyro et accélération sont signalés indisponibles. |
+| `launch.lidar.enabled`, `launch.camera_pi.enabled`, `launch.realsense.enabled` | Activent les pilotes installés correspondants. Chaque bloc `parameters` comporte les réglages du pilote. |
+
+Le lancement vérifie que les sources locales choisies pour Nav2 sont
+activées et que les sources déclarées externes ne sont pas démarrées
+en double. Avec une source externe, vérifier `/odom` ou `/scan` et
+leurs TF avant de lancer Nav2. Le launch publie `base_footprint → base_link`.
+Pour le sonar et les caméras, renseigner la pose mesurée
+`[x, y, z, roll, pitch, yaw]` en mètres et radians, ou fournir la TF
+depuis un autre nœud. La pose du module Pi est celle du repère optique.
+Le champ `launch.sonar.frame_id` désigne le repère du cône sonar, dont
+l’axe X pointe dans la direction de mesure.
+
+Le module Pi utilise `camera_ros`, et la RealSense `realsense2_camera`.
+Leurs dépendances sont nécessaires seulement si le capteur correspondant
+est activé. Vérifier la résolution et les flux disponibles sur le modèle
+monté. Pour le sonar SRF10, `/range` reprend la plage de
+[covariances_capteurs.yaml](config/covariances_capteurs.yaml) et exclut
+les trames invalides ou hors plage.
+
+### Démarrer Nav2 sur une carte existante
+
+Activer `launch.nav2` dans le profil et démarrer `car_bringup.launch.py`.
+Dans un autre terminal, charger le workspace et ouvrir la pile Nav2 avec
+une carte du lieu de l’essai :
+
+```sh
+ros2 launch nav2_bringup bringup_launch.py \
+  use_composition:=False map:=/chemin/vers/carte.yaml \
+  params_file:="$(ros2 pkg prefix --share low_level)/config/nav2_sorbonne1.yaml"
+```
+
+La configuration reprend l’empreinte et le rayon de braquage de 0,9 m
+essayés dans [l’archive 2026](../../archive_rosconfr2026/race_path_follower/params/nav2_params.yaml).
+Elle utilise Smac Hybrid-A* et Regulated Pure Pursuit, en marche avant.
+Initialiser la pose AMCL dans RViz2 et vérifier `map → odom` ainsi
+que la présence du scan dans les costmaps avant un essai en mouvement.
+Pour une calibration, couper l’adaptateur Nav2 et les autres éditeurs
+de `/cmd_ackermann`.
 
 ## Fonctionnement du bridge STM32
 
@@ -185,7 +242,7 @@ placer le véhicule en ligne droite, avec 3,5 m libres par défaut,
 arrêt compris.
 
 ```sh
-ros2 run low_level calibration_direction.py --ros-args -p profil:=Sorbonne1
+ros2 run low_level calibration_direction2.py --ros-args -p profil:=Sorbonne1
 ```
 
 **Entrée** lance, suspend ou reprend après immobilisation et repositionnement.
@@ -228,7 +285,7 @@ une étape à la fois :
 ```sh
 ros2 run low_level calibration_propulsion1.py --ros-args -p profil:=Sorbonne1 -p distance_max_m:=4.0
 ros2 run low_level calibration_propulsion2.py --ros-args -p profil:=Sorbonne1 -p distance_max_m:=4.0
-ros2 run low_level calibration_propulsion3.py --ros-args -p profil:=Sorbonne1 -p distance_max_m:=4.0
+ros2 run low_level validation_propulsion.py --ros-args -p profil:=Sorbonne1 -p distance_max_m:=4.0
 ```
 
 | Étape | Travail effectué |

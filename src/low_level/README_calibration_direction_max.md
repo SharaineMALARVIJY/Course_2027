@@ -1,6 +1,6 @@
 # Calibrer le braquage maximal avec `calibration_direction_max`
 
-Le [nœud ROS 2](low_level/calibration_direction_max.py) recherche séparément les limites gauche et droite. Pour chaque position du servo, la voiture avance, s’arrête puis recule au même braquage. **Une seule pression sur Entrée lance toute la série.** Le nœud demande un repositionnement si le véhicule s’écarte trop du point de départ.
+Le [nœud ROS 2](low_level/calibration_direction1.py) recherche séparément les limites gauche et droite. Pour chaque position du servo, la voiture avance, s’arrête puis recule au même braquage. **Une seule pression sur Entrée lance toute la série.** Le nœud demande un repositionnement si le véhicule s’écarte trop du point de départ.
 
 | Résultat dans le profil | Signification | Sorbonne1 avant calibration |
 |---|---|---:|
@@ -48,9 +48,8 @@ ros2 topic echo --once /stm32
 Avant de lancer le nœud, vérifier que le nombre d’éditeurs Ackermann est nul, que le profil acquitté est Sorbonne1 et que la voiture est immobile. Les champs attendus sont `speed_m_s: 0.0`, `speed_sign_confirmed: true` et `imu_valid: true`.
 
 ```bash
-ros2 run low_level calibration_direction_max.py --ros-args \
+ros2 run low_level calibration_direction1.py --ros-args \
   -p profil:=Sorbonne1 \
-  -p empattement_m:=0.257 \
   -p limite_gauche_deg:=30 -p limite_droite_deg:=-30 \
   -p marge_depart_deg:=3
 ```
@@ -95,11 +94,13 @@ La pose est estimée à partir de la fourche et du gyroscope, relativement à la
 
 ## Réglages utiles
 
+L’empattement est lu dans `navigation.empattement_m` du YAML du profil.
+Pour Sorbonne1, la valeur est 0,257 m.
+
 Passer les paramètres au lancement avec `-p nom:=valeur`. Respecter les types entiers ou décimaux indiqués.
 
 | Paramètre | Défaut | Rôle |
 |---|---:|---|
-| `empattement_m` | 0.257 | Distance entre les axes, en mètres. |
 | `vitesse` | 0.4 | Vitesse en valeur absolue, de 0,4 à 0,6 m/s. Une vitesse élevée peut exiger un budget de distance supérieur. |
 | `limite_gauche_deg` / `limite_droite_deg` | 30 / −30 | Limites servo entières, gauche positive et droite négative. |
 | `marge_depart_deg` | 3 | Retrait initial en degrés servo entiers, au moins 1. Augmenter si les butées du profil sont incertaines. |
