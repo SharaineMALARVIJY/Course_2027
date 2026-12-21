@@ -1458,7 +1458,6 @@ static void traiter_profil(TrameCommande *trame)
 		uint32_t primask = __get_PRIMASK();
 		__disable_irq();
 		if ((esc.etat == ESC_NEUTRE || esc.etat == ESC_INITIALISATION) &&
-		    vitesse_mesuree_mm_s == 0 &&
 		    __HAL_TIM_GET_COMPARE(&htim1, TIM_CHANNEL_1) == VAR_0 &&
 		    (!commande_active || vitesse_consigne_mm_s == 0)) {
 			profil = candidat;

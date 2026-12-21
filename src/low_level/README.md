@@ -90,13 +90,15 @@ paramètre `profil` sélectionne au démarrage un YAML du paquet dont le
 nom correspond au profil en minuscules. Les paramètres sont rangés sous
 `bridge_stm32.ros__parameters`.
 
-Le STM32 applique le profil en RAM après réception de la télémétrie,
-lorsque le véhicule est immobile et le variateur au neutre. Le profil
-définit notamment les seuils PWM, les offsets et les butées de
-direction, les gains de propulsion et le délai du watchdog. Sur
-Sorbonne1, le watchdog vaut 500 ms et le sonar est désactivé.
+Au démarrage, le bridge envoie le profil après la première télémétrie.
+Le STM32 l’applique en RAM si la sortie PWM est au neutre et la consigne
+de vitesse est nulle ou inactive, dans l’état `ESC_NEUTRE` ou
+`ESC_INITIALISATION`. Au Neutre, le profil est accepté même si la roue
+tourne. Le profil définit notamment les seuils PWM, les offsets et les
+butées de direction, les gains de propulsion et le délai du watchdog.
+Sur Sorbonne1, le watchdog vaut 500 ms et le sonar est désactivé.
 
-Recompiler le paquet (y compris `Stm32Debug`) et mettre à jour le firmware et le bridge ensemble. Le watchdog demande un arrêt régulé. Le démarrage et le désarmement explicite incluent une poussée avant de 40 ms. Les profils UART antérieurs à `pwm3` sont refusés. Voir les [essais ESC](../../stm32/machine-etats-esc.md) avant roulage. Le bloc UART
+Le format UART `pwm3` exige des versions compatibles du firmware et du bridge. Le watchdog demande un arrêt régulé. Le démarrage et le désarmement explicite incluent une poussée avant de 40 ms. Les profils UART antérieurs à `pwm3` sont refusés. Voir les [essais ESC](../../stm32/machine-etats-esc.md) avant roulage. Le bloc UART
 `pwm3,min_av,max_av,min_ar,max_ar,seuil_armement_ar` remplace les deux plafonds de vitesse
 après le filtre de fourche. Les anciens YAML sans seuils reçoivent les
 valeurs par défaut. Les anciennes clés de vitesse ne limitent plus les
@@ -116,8 +118,8 @@ ros2 topic echo --once /stm32_debug
 Vérifier l’acquittement du STM32 dans le terminal ou sur
 `/bridge_stm32/profil_applique`. Pour conserver un réglage au prochain
 démarrage, modifier le YAML. À l’arrêt normal, le bridge demande 0 m/s et 0° puis le retour au [profil embarqué](config/default_stm32.yaml)
-une fois l’immobilité confirmée. Si les commandes cessent brutalement,
-le watchdog du STM32 prend le relais.
+une fois que la télémétrie indique une vitesse nulle et que `speed_sign_confirmed`
+vaut `true`. Si les commandes cessent brutalement, le watchdog du STM32 prend le relais.
 
 ### Arrêt et perte de commandes
 

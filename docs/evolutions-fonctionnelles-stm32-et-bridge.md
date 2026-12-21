@@ -102,7 +102,7 @@ Le nœud d'odométrie a également été adapté à cette nouvelle télémétrie
 
 Un système de profils permet de regrouper les réglages propres à chaque véhicule dans des fichiers YAML : paramètres d'asservissement, corrections de direction, limites de vitesse, activation des équipements, notamment. Les caractéristiques des capteurs sont définies séparément dans un fichier YAML commun, par référence de capteur (PBI-21).
 
-Le STM32 démarre avec un profil embarqué. Au démarrage du bridge, le profil sélectionné (`Sorbonne1` par défaut) est transmis au microcontrôleur après réception de la première télémétrie. Son application est autorisée uniquement lorsque le véhicule est immobile et le variateur au neutre.
+Le STM32 démarre avec un profil embarqué. Au démarrage du bridge, le profil sélectionné (`Sorbonne1` par défaut) est transmis au microcontrôleur après réception de la première télémétrie. Le firmware applique le profil à l’état `ESC_NEUTRE` ou `ESC_INITIALISATION`, avec une sortie PWM au neutre et une consigne de vitesse nulle ou inactive. Au Neutre, le profil est accepté même si la roue tourne.
 
 Les réglages peuvent être modifiés via les paramètres ROS 2, sans recompilation du firmware. Le profil est appliqué en mémoire vive et son application est confirmée par le STM32. Le bridge publie le nom du profil acquitté sur `/bridge_stm32/profil_applique`.
 

@@ -56,11 +56,12 @@ traction et freinage, la page **Asservissement** indique `PI inactif`.
 | USART2 | Reçoit les trames de commande et de profil à 115200 bauds, 8N1, et transmet la télémétrie par interruption. |
 | Boucle principale | Traite les trames reçues, lit les capteurs, émet la télémétrie à 40 Hz et rafraîchit l’écran. |
 
-Le STM32 démarre avec un profil embarqué. Il applique un profil envoyé
-par le bridge si le véhicule est immobile et le variateur au neutre.
-La carte acquitte le nouveau réglage, conservé en RAM. Si les commandes
-valides s’interrompent, le watchdog demande une vitesse nulle et recentre la
-direction. Le [tableau des paramètres de profil](../src/low_level/README.md#paramètres-de-profil)
+Le STM32 démarre avec un profil embarqué. Il applique un profil valide
+à l’état `ESC_NEUTRE` ou `ESC_INITIALISATION`, avec une sortie PWM au
+neutre et une consigne de vitesse nulle ou inactive. Au Neutre, il accepte
+le profil même si la roue tourne. La carte acquitte le nouveau réglage,
+conservé en RAM. Si les commandes valides s’interrompent, le watchdog
+demande une vitesse nulle et recentre la direction. Le [tableau des paramètres de profil](../src/low_level/README.md#paramètres-de-profil)
 donne le rôle, les unités, les valeurs Sorbonne1 et les plages acceptées
 pour chaque réglage.
 
