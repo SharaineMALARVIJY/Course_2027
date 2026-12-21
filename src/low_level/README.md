@@ -103,9 +103,7 @@ Dans un autre terminal, charger le workspace et ouvrir la pile Nav2 avec
 une carte du lieu de l’essai :
 
 ```sh
-ros2 launch nav2_bringup bringup_launch.py \
-  use_composition:=False map:=/chemin/vers/carte.yaml \
-  params_file:="$(ros2 pkg prefix --share low_level)/config/nav2_sorbonne1.yaml"
+ros2 launch low_level nav2_sorbonne1.launch.py map:=/chemin/vers/carte.yaml
 ```
 
 La configuration reprend l’empreinte et le rayon de braquage de 0,9 m
@@ -113,6 +111,8 @@ essayés dans [l’archive 2026](../../archive_rosconfr2026/race_path_follower/p
 Elle utilise Smac Hybrid-A* et Regulated Pure Pursuit, en marche avant.
 Initialiser la pose AMCL dans RViz2 et vérifier `map → odom` ainsi
 que la présence du scan dans les costmaps avant un essai en mouvement.
+L’argument `map` peut rester vide si un SLAM externe publie déjà la carte
+et la TF `map → odom`.
 Pour une calibration, couper l’adaptateur Nav2 et les autres éditeurs
 de `/cmd_ackermann`.
 
