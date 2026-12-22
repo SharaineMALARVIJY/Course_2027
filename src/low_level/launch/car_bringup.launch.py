@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 
+from math import pi
 from pathlib import Path
 
 from ament_index_python.packages import get_package_share_directory
@@ -87,8 +88,18 @@ def demarrer(context):
         params = section(camera, 'parameters')
         actions.append(Node(package='camera_ros', executable='camera_node',
                             namespace='camera_pi', parameters=[params], output='screen'))
-        if camera.get('pose') is not None:
-            actions.append(transform('base_link', params['frame_id'], camera['pose']))
+        support = camera.get('mount_frame_id')
+        pose = camera.get('pose')
+        if support is not None:
+            optique = params['frame_id']
+            if not isinstance(support, str) or not support.strip() or support in ('base_link', optique):
+                raise ValueError('camera_pi.mount_frame_id doit désigner un repère de support distinct')
+            if pose is not None:
+                actions.append(transform('base_link', support, pose))
+            # REP 103 : X à droite, Y vers le bas et Z vers l'avant dans le repère optique.
+            actions.append(transform(support, optique, (0., 0., 0., -pi / 2, 0., -pi / 2)))
+        elif pose is not None:
+            actions.append(transform('base_link', params['frame_id'], pose))
     if option(realsense, 'enabled'):
         params = section(realsense, 'parameters')
         actions.append(inclure('realsense2_camera', 'rs_launch.py', params))

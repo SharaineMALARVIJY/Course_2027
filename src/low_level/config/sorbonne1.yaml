@@ -28,7 +28,7 @@ bridge_stm32:
     telemetrie_debug: false
 
 geometrie:
-  empattement_m: 0.257
+  empattement_m: 0.257  # TT-02 standard. Vérifier de centre de roue à centre de roue.
 
 odom:
   enabled: true
@@ -41,13 +41,15 @@ twist_to_ackermann:
 imu:
   publish_imu: false
 
+# Poses des capteurs : [x, y, z, roll, pitch, yaw], en mètres et radians.
 sonar:
   publish_range: false
   frame_id: sonar_link
-  pose: null  # [x, y, z, roll, pitch, yaw] en m et rad, ou TF externe
+  # Position du sonar arrière simulé. Le yaw oriente le faisceau vers l'arrière.
+  pose: [-0.20, 0.0, 0.05, 0.0, 0.0, 3.141592653589793]
 lidar:
   enabled: true
-  pose: [0.10, 0.0, 0.10, 0.0, 0.0, 3.14159]
+  pose: [0.10, 0.0, 0.10, 0.0, 0.0, 3.141592653589793]
   parameters:
     serial_port: /dev/serial/by-id/usb-Silicon_Labs_CP2102N_USB_to_UART_Bridge_Controller_c607add61764ef11a62ad8a9c169b110-if00-port0
     serial_baudrate: 460800
@@ -55,17 +57,19 @@ lidar:
     scan_mode: Standard
 camera_pi:
   enabled: false
-  pose: null
+  mount_frame_id: pi_camera_link
+  # Pose mécanique du support dans le modèle caméra Webots.
+  pose: [0.245, 0.0, 0.105, 0.0, 0.0, 0.0]
   parameters:
     camera: 0
     width: 640
     height: 480
     frame_id: pi_camera_optical_frame
-    # sensor_mode: "1640:1232"  # choisir parmi les modes exposés par le module
-    # camera_info_url: file:///chemin/vers/calibration.yaml
+    # sensor_mode: "2304:1296"  # Exemple IMX708. Confirmer avec rpicam-hello --list-cameras.
+    # camera_info_url: file:///home/sorbonne/.ros/camera_info/sorbonne1_imx708_640x480.yaml
 realsense:
   enabled: false
-  pose: null
+  pose: null  # Mesurer la pose du repère racine publié par le pilote.
   frame_id: camera_link
   parameters:
     # serial_no: "_123456789"  # utile si plusieurs caméras sont branchées

@@ -82,11 +82,8 @@ respectivement `odom.enabled: false` ou `lidar.enabled: false` et fournir
 `/odom` ou `/scan` ainsi que leurs TF depuis cette autre source.
 Le lancement publie `base_footprint → base_link`.
 
-Pour le sonar et les caméras, renseigner la pose mesurée
-`[x, y, z, roll, pitch, yaw]` en mètres et radians, ou fournir la TF
-depuis un autre nœud. La pose du module Pi est celle du repère optique.
-Le champ `sonar.frame_id` désigne le repère du cône sonar, dont
-l’axe X pointe dans la direction de mesure.
+Les poses des capteurs et la calibration de la caméra se règlent avec
+[les mesures de montage et de calibration](#mesurer-les-poses-et-calibrer-les-capteurs).
 
 Les anciens profils restent utilisables pour les capteurs, l’odométrie,
 l’empattement et le convertisseur. Après avoir démarré `car_bringup` sur la
@@ -114,6 +111,67 @@ la résolution et les flux disponibles sur le modèle monté. Pour le sonar
 SRF10, `/range` reprend la plage de
 [covariances_capteurs.yaml](config/covariances_capteurs.yaml) et exclut
 les trames invalides ou hors plage.
+
+### Mesurer les poses et calibrer les capteurs
+
+Chaque pose de montage est écrite `[x, y, z, roll, pitch, yaw]` en mètres et
+radians à partir de `base_link`. Mesurer avec le repère du véhicule
+(X vers l’avant, Y vers la gauche, Z vers le haut) et garder une origine
+commune à tous les capteurs. Dans le [modèle TT-02](../webots_sim/resource/TT02_jaune_cam.urdf),
+le milieu de l’essieu arrière définit cette origine. Pour vérifier
+l’empattement réel, mesurer de centre de roue à centre de roue sur les deux
+côtés, roues droites. Le [TT-02 standard](https://www.tamiya.com/english/products/57986/index.html),
+Webots et l’archive utilisent 257 mm.
+
+| Capteur | Référence disponible et mesure à reporter |
+| --- | --- |
+| Lidar | [Le lancement de 2026](../../archive_rosconfr2026/monPaquetCoVAPSYR/launch/car_bringup.launch.py) utilisait `[0.10, 0, 0.10, 0, 0, π]`, repris dans Sorbonne1. |
+| Sonar SRF10 | Sorbonne1 reprend la position du sonar arrière commenté dans [Webots](../webots_sim/protos/TT02_2025a_camera.proto), à `[-0.20, 0, 0.05]`. Le yaw de π oriente l’axe X de `sonar_link` vers l’arrière avec Z vers le haut. Vérifier la position au milieu des deux transducteurs et l’orientation du faisceau sur la voiture. |
+| Caméra Pi | Sorbonne1 reprend la pose mécanique `[0.245, 0, 0.105, 0, 0, 0]` de [l’URDF simulé](../webots_sim/resource/TT02_jaune_cam.urdf). Vérifier que le centre de l’objectif et la direction de visée correspondent au montage réel. Le lancement de la [caméra réelle en 2026](../../archive_rosconfr2026/monPaquetCoVAPSYR/launch/camera.launch.py) réglait la sortie à 800 × 600. |
+| RealSense | Le pilote fournit les intrinsics dans `camera_info` et les TF internes de la caméra. Mesurer la pose de montage du repère racine du pilote, `camera_link` par défaut. Si le pilote renomme son repère, faire correspondre `realsense.frame_id`. [Repères RealSense ROS](https://github.com/realsenseai/realsense-ros) |
+
+Dans Sorbonne1, `camera_pi.pose` décrit la pose du support
+`pi_camera_link`, avec X dans la direction de visée et Z vers le haut
+pour un montage horizontal. Quand la caméra est activée, le launch ajoute la
+rotation standard vers `pi_camera_optical_frame`, utilisé dans les images.
+Avec `pose: null`, une TF externe peut relier `base_link` au support.
+Les anciens profils sans `mount_frame_id` continuent à décrire directement
+la pose du repère optique. [Convention ROS REP 103](https://www.ros.org/reps/rep-0103.html)
+
+Pour vérifier le sonar, activer `sonar.publish_range` et `sonar_actif`,
+puis comparer `/range` à plusieurs distances connues face à une cible
+plane et perpendiculaire au faisceau. Sans série de mesures, la variance
+reste inconnue. La portée et l’ouverture nominales viennent de
+[covariances_capteurs.yaml](config/covariances_capteurs.yaml).
+
+**Calibration intrinsèque de la caméra Pi.** Fixer la résolution de sortie
+et, si nécessaire, le mode capteur avec `rpicam-hello --list-cameras` sur
+la Pi lorsqu’il est installé. Activer `camera_pi.enabled` pour la
+calibration, puis repérer les noms réels des interfaces.
+
+```sh
+ros2 topic list | rg '/camera_pi/.*/image_raw$'
+ros2 service list | rg '/camera_pi/.*/set_camera_info$'
+```
+
+Depuis un poste avec `camera_calibration` et le même domaine ROS, utiliser
+les chemins trouvés ci-dessus. L’exemple suppose un damier de 8 × 6
+intersections intérieures et des cases de 25 mm.
+
+```sh
+ros2 run camera_calibration cameracalibrator --size 8x6 --square 0.025 --ros-args \
+  -r image:=/camera_pi/camera/image_raw \
+  -r camera/set_camera_info:=/camera_pi/camera/set_camera_info
+```
+
+Présenter le damier à plusieurs distances et angles, y compris vers les
+bords de l’image, puis choisir **Calibrate** et **Save**. Récupérer
+`ost.yaml` dans `/tmp/calibrationdata.tar.gz` sur le poste qui exécute
+l’outil. Copier ce fichier sur la Pi, renseigner son URL `file:///`
+dans `camera_pi.parameters.camera_info_url` et relancer le pilote.
+Vérifier la résolution et la matrice `k` du topic `camera_info`. Si le mode
+capteur ou la résolution change, vérifier la calibration pour le nouveau
+flux. [Tutoriel camera_calibration](https://index.ros.org/p/camera_calibration/)
 
 ## Fonctionnement du bridge STM32
 
