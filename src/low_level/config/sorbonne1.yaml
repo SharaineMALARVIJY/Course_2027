@@ -36,6 +36,7 @@ navigation:
 launch:
   odom: true
   nav2: false
+  slam: true
   rviz2: false
   imu: false
   sonar:
@@ -50,7 +51,7 @@ launch:
       frame_id: laser
       scan_mode: Standard
   camera_pi:
-    enabled: true
+    enabled: false
     pose: null
     parameters:
       camera: 0

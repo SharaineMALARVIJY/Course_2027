@@ -75,11 +75,12 @@ paramètres du bloc `bridge_stm32.ros__parameters`.
 | `navigation.odom_source` et `navigation.scan_source` | `local` par défaut, ou `external` si une autre source fournit le topic et ses TF. |
 | `launch.odom` | Lance l’odométrie STM32. Activée par défaut. |
 | `launch.nav2` | Lance uniquement le convertisseur Twist → Ackermann. |
+| `launch.slam` | Lance SLAM Toolbox pour publier `/map` et la TF `map → odom`. Activé dans Sorbonne1. |
 | `launch.rviz2` | Publie `/range` depuis la télémétrie STM32. Le sonar doit être activé dans le profil STM32 pour obtenir des mesures. |
 | `launch.imu` | Publie le quaternion sous `/imu` quand l’orientation STM32 est valide. Désactivé par défaut. Les vecteurs gyro et accélération sont signalés indisponibles. |
 | `launch.lidar.enabled`, `launch.camera_pi.enabled`, `launch.realsense.enabled` | Activent les pilotes installés correspondants. Chaque bloc `parameters` comporte les réglages du pilote. |
 
-Le lancement vérifie que les sources locales choisies pour Nav2 sont
+Le lancement vérifie que les sources locales choisies pour Nav2 ou le SLAM sont
 activées et que les sources déclarées externes ne sont pas démarrées
 en double. Avec une source externe, vérifier `/odom` ou `/scan` et
 leurs TF avant de lancer Nav2. Le launch publie `base_footprint → base_link`.
@@ -108,9 +109,40 @@ SRF10, `/range` reprend la plage de
 [covariances_capteurs.yaml](config/covariances_capteurs.yaml) et exclut
 les trames invalides ou hors plage.
 
+### Cartographier avec le lidar et afficher dans RViz2 sur le Mac
+
+Sur la Pi, installer SLAM Toolbox si la dépendance n'a pas déjà été
+installée par `rosdep` (`sudo apt install ros-jazzy-slam-toolbox`).
+Après la mise à jour du package, démarrer `car_bringup.launch.py profil:=Sorbonne1`.
+Le profil active `launch.slam`, l'odométrie et le lidar. Les deux caméras
+sont désactivées. SLAM Toolbox calcule la carte à partir de `/scan` et
+des TF du véhicule. L'odométrie STM32 doit recevoir une orientation valide.
+
+Dans un terminal ROS 2 sur le Mac, avec le même `ROS_DOMAIN_ID` que la Pi,
+ouvrir la configuration RViz2 fournie par le package mis à jour.
+
+```sh
+ros2 run rviz2 rviz2 -d "$(ros2 pkg prefix --share low_level)/config/sorbonne1.rviz"
+```
+
+La vue affiche la carte, le lidar, l'odométrie et les TF dans le repère
+`map`. Vérifier la réception de la carte et la chaîne TF depuis le Mac.
+
+```sh
+ros2 topic echo --once --qos-durability transient_local /map --field info
+ros2 run tf2_ros tf2_echo map laser
+```
+
+Pour afficher le lidar et l'odométrie seuls, choisir `odom` dans
+**Global Options → Fixed Frame** et désactiver l'affichage **Carte**.
+Activer **Sonar** dans RViz2 uniquement lorsque `/range` publie des mesures
+et que la TF du sonar est disponible. La publication du sonar demande
+`launch.rviz2: true` et `sonar_actif: true` dans le profil.
+
 ### Démarrer Nav2 sur une carte existante
 
-Activer `launch.nav2` dans le profil et démarrer `car_bringup.launch.py`.
+Configurer `launch.slam: false` et `launch.nav2: true` dans le profil,
+puis démarrer `car_bringup.launch.py`. AMCL fournira la TF `map → odom`.
 Dans un autre terminal, charger le workspace et ouvrir la pile Nav2 avec
 une carte du lieu de l’essai :
 
@@ -123,7 +155,7 @@ essayés dans [l’archive 2026](../../archive_rosconfr2026/race_path_follower/p
 Elle utilise Smac Hybrid-A* et Regulated Pure Pursuit, en marche avant.
 Initialiser la pose AMCL dans RViz2 et vérifier `map → odom` ainsi
 que la présence du scan dans les costmaps avant un essai en mouvement.
-L’argument `map` peut rester vide si un SLAM externe publie déjà la carte
+L’argument `map` peut rester vide si SLAM Toolbox publie déjà la carte
 et la TF `map → odom`.
 Pour une calibration, couper l’adaptateur Nav2 et les autres éditeurs
 de `/cmd_ackermann`.

@@ -8,7 +8,7 @@ from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, LogI
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
-from low_level_configuration import empattement, option, section, verifier_sources_nav2
+from low_level_configuration import empattement, option, section, verifier_sources_navigation
 import yaml
 
 
@@ -47,8 +47,9 @@ def demarrer(context):
     rviz2 = option(lancement, 'rviz2')
     imu = option(lancement, 'imu')
     lidar_actif = option(lidar, 'enabled')
-    if nav2:
-        verifier_sources_nav2(navigation, odom, lidar_actif)
+    slam = option(lancement, 'slam')
+    if nav2 or slam:
+        verifier_sources_navigation(navigation, odom, lidar_actif)
 
     actions = [
         Node(package='low_level', executable='bridge_stm32.py', name='bridge_stm32',
@@ -82,6 +83,11 @@ def demarrer(context):
             transform('base_link', params.get('frame_id', 'laser'),
                       lidar.get('pose', (0.10, 0., 0.10, 0., 0., 3.14159))),
         ])
+    if slam:
+        actions.append(inclure('slam_toolbox', 'online_async_launch.py', {
+            'slam_params_file': chemin.with_name('slam_sorbonne1.yaml'),
+            'use_sim_time': False,
+        }))
     if option(camera, 'enabled'):
         get_package_share_directory('camera_ros')
         params = section(camera, 'parameters')

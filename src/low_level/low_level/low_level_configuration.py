@@ -24,7 +24,7 @@ def option(configuration, nom, defaut=False):
     return valeur
 
 
-def verifier_sources_nav2(navigation, odom, lidar):
+def verifier_sources_navigation(navigation, odom, lidar):
     for cle, option_launch, actif in (
         ('odom_source', 'launch.odom', odom),
         ('scan_source', 'launch.lidar.enabled', lidar),
@@ -34,4 +34,4 @@ def verifier_sources_nav2(navigation, odom, lidar):
             raise ValueError(f'navigation.{cle} doit valoir local ou external')
         if (source == 'local') != actif:
             etat = 'activer' if source == 'local' else 'désactiver'
-            raise ValueError(f'Nav2 : {etat} {option_launch} avec navigation.{cle}: {source}')
+            raise ValueError(f'Navigation : {etat} {option_launch} avec navigation.{cle}: {source}')
