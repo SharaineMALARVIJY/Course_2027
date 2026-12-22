@@ -94,7 +94,7 @@ La pose est estimée à partir de la fourche et du gyroscope, relativement à la
 
 ## Réglages utiles
 
-L’empattement est lu dans `navigation.empattement_m` du YAML du profil.
+L’empattement est lu dans `geometrie.empattement_m` du YAML du profil.
 Pour Sorbonne1, la valeur est 0,257 m.
 
 Passer les paramètres au lancement avec `-p nom:=valeur`. Respecter les types entiers ou décimaux indiqués.

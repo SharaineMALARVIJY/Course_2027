@@ -111,8 +111,8 @@ class TestNavigationRos(unittest.TestCase):
         texte = chemin.read_text()
         avant = yaml.safe_load(texte)
         apres = yaml.safe_load(yaml_avec_parametre(texte, 'direction_offset_avant_deg', -3.2))
-        self.assertEqual(apres['navigation'], avant['navigation'])
-        self.assertEqual(apres['launch'], avant['launch'])
+        self.assertEqual({cle: bloc for cle, bloc in apres.items() if cle != 'bridge_stm32'},
+                         {cle: bloc for cle, bloc in avant.items() if cle != 'bridge_stm32'})
 
     def test_imu_desactive_par_defaut(self):
         noeud = self.ajouter(Stm32Sensors())

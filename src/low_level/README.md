@@ -62,33 +62,39 @@ Avec le réglage standard, `/stm32` publie autour de 40 Hz.
 Une fois le profil confirmé, utiliser la [téléopération clavier](../high_level/README.md)
 ou un autre producteur de commandes Ackermann.
 
-## Configurer le lancement et la navigation
+## Configurer le profil matériel
 
-Dans le YAML du véhicule, `navigation` et `launch` sont des sections à
-côté de `bridge_stm32`. Elles sont lues sur la Pi. Le STM32 reçoit les
-paramètres du bloc `bridge_stm32.ros__parameters`.
+`car_bringup.launch.py` lit le profil du véhicule. Le STM32 reçoit le bloc
+`bridge_stm32.ros__parameters`. Les autres blocs règlent les nœuds ROS de la Pi.
 
 | Clé | Rôle |
 | --- | --- |
-| `navigation.empattement_m` | Empattement commun à la conversion et à la calibration des angles. Sorbonne1 utilise 0,257 m. |
-| `navigation.cmd_vel_topic` | Entrée de l’adaptateur Twist, `cmd_vel` par défaut. |
-| `navigation.odom_source` et `navigation.scan_source` | `local` par défaut, ou `external` si une autre source fournit le topic et ses TF. |
-| `launch.odom` | Lance l’odométrie STM32. Activée par défaut. |
-| `launch.nav2` | Lance uniquement le convertisseur Twist → Ackermann. |
-| `launch.slam` | Lance SLAM Toolbox pour publier `/map` et la TF `map → odom`. Activé dans Sorbonne1. |
-| `launch.rviz2` | Publie `/range` depuis la télémétrie STM32. Le sonar doit être activé dans le profil STM32 pour obtenir des mesures. |
-| `launch.imu` | Publie le quaternion sous `/imu` quand l’orientation STM32 est valide. Désactivé par défaut. Les vecteurs gyro et accélération sont signalés indisponibles. |
-| `launch.lidar.enabled`, `launch.camera_pi.enabled`, `launch.realsense.enabled` | Activent les pilotes installés correspondants. Chaque bloc `parameters` comporte les réglages du pilote. |
+| `geometrie.empattement_m` | Empattement commun à la conversion et à la calibration du braquage, soit 0,257 m sur Sorbonne1. |
+| `odom.enabled` | Démarre l’odométrie STM32. Activée par défaut. |
+| `twist_to_ackermann.enabled` | Démarre le convertisseur de commandes Twist → Ackermann. Désactivé par défaut. |
+| `twist_to_ackermann.input_topic`, `twist_to_ackermann.output_topic` | Topics d’entrée et de sortie du convertisseur. Par défaut `/cmd_vel` et `/cmd_ackermann`. |
+| `sonar.publish_range` | Publie `/range` depuis la télémétrie STM32. Activer aussi `bridge_stm32.ros__parameters.sonar_actif` pour obtenir les mesures. |
+| `imu.publish_imu` | Publie l’orientation STM32 valide sous `/imu`. L’odométrie lit le cap directement dans `/stm32`. |
+| `lidar.enabled`, `camera_pi.enabled`, `realsense.enabled` | Démarrent les pilotes des capteurs. Chaque bloc `parameters` comporte les réglages du pilote. |
 
-Le lancement vérifie que les sources locales choisies pour Nav2 ou le SLAM sont
-activées et que les sources déclarées externes ne sont pas démarrées
-en double. Avec une source externe, vérifier `/odom` ou `/scan` et
-leurs TF avant de lancer Nav2. Le launch publie `base_footprint → base_link`.
+Pour utiliser une odométrie ou un scan produit par un autre nœud, régler
+respectivement `odom.enabled: false` ou `lidar.enabled: false` et fournir
+`/odom` ou `/scan` ainsi que leurs TF depuis cette autre source.
+Le lancement publie `base_footprint → base_link`.
+
 Pour le sonar et les caméras, renseigner la pose mesurée
 `[x, y, z, roll, pitch, yaw]` en mètres et radians, ou fournir la TF
 depuis un autre nœud. La pose du module Pi est celle du repère optique.
-Le champ `launch.sonar.frame_id` désigne le repère du cône sonar, dont
+Le champ `sonar.frame_id` désigne le repère du cône sonar, dont
 l’axe X pointe dans la direction de mesure.
+
+Les anciens profils restent utilisables pour les capteurs, l’odométrie,
+l’empattement et le convertisseur. Après avoir démarré `car_bringup` sur la
+Pi, utiliser `mapping.launch.py` pour cartographier ou
+`navigation.launch.py` pour naviguer. Pour Nav2, activer aussi
+`twist_to_ackermann.enabled` dans le profil matériel. Le choix de la carte et
+du localiseur se fait dans la mission `high_level`. RViz2 se lance sur le Mac.
+Voir les [commandes et réglages de high_level](../high_level/README.md#cartographier-et-naviguer).
 
 Le module Pi utilise `camera_ros`, importé dans `src/camera_ros` par
 `vcs import`. Sur la Pi Sorbonne1, le module IMX708 utilise la libcamera
@@ -108,57 +114,6 @@ la résolution et les flux disponibles sur le modèle monté. Pour le sonar
 SRF10, `/range` reprend la plage de
 [covariances_capteurs.yaml](config/covariances_capteurs.yaml) et exclut
 les trames invalides ou hors plage.
-
-### Cartographier avec le lidar et afficher dans RViz2 sur le Mac
-
-Sur la Pi, installer SLAM Toolbox si la dépendance n'a pas déjà été
-installée par `rosdep` (`sudo apt install ros-jazzy-slam-toolbox`).
-Après la mise à jour du package, démarrer `car_bringup.launch.py profil:=Sorbonne1`.
-Le profil active `launch.slam`, l'odométrie et le lidar. Les deux caméras
-sont désactivées. SLAM Toolbox calcule la carte à partir de `/scan` et
-des TF du véhicule. L'odométrie STM32 doit recevoir une orientation valide.
-
-Dans un terminal ROS 2 sur le Mac, avec le même `ROS_DOMAIN_ID` que la Pi,
-ouvrir la configuration RViz2 fournie par le package mis à jour.
-
-```sh
-ros2 run rviz2 rviz2 -d "$(ros2 pkg prefix --share low_level)/config/sorbonne1.rviz"
-```
-
-La vue affiche la carte, le lidar, l'odométrie et les TF dans le repère
-`map`. Vérifier la réception de la carte et la chaîne TF depuis le Mac.
-
-```sh
-ros2 topic echo --once --qos-durability transient_local /map --field info
-ros2 run tf2_ros tf2_echo map laser
-```
-
-Pour afficher le lidar et l'odométrie seuls, choisir `odom` dans
-**Global Options → Fixed Frame** et désactiver l'affichage **Carte**.
-Activer **Sonar** dans RViz2 uniquement lorsque `/range` publie des mesures
-et que la TF du sonar est disponible. La publication du sonar demande
-`launch.rviz2: true` et `sonar_actif: true` dans le profil.
-
-### Démarrer Nav2 sur une carte existante
-
-Configurer `launch.slam: false` et `launch.nav2: true` dans le profil,
-puis démarrer `car_bringup.launch.py`. AMCL fournira la TF `map → odom`.
-Dans un autre terminal, charger le workspace et ouvrir la pile Nav2 avec
-une carte du lieu de l’essai :
-
-```sh
-ros2 launch low_level nav2_sorbonne1.launch.py map:=/chemin/vers/carte.yaml
-```
-
-La configuration reprend l’empreinte et le rayon de braquage de 0,9 m
-essayés dans [l’archive 2026](../../archive_rosconfr2026/race_path_follower/params/nav2_params.yaml).
-Elle utilise Smac Hybrid-A* et Regulated Pure Pursuit, en marche avant.
-Initialiser la pose AMCL dans RViz2 et vérifier `map → odom` ainsi
-que la présence du scan dans les costmaps avant un essai en mouvement.
-L’argument `map` peut rester vide si SLAM Toolbox publie déjà la carte
-et la TF `map → odom`.
-Pour une calibration, couper l’adaptateur Nav2 et les autres éditeurs
-de `/cmd_ackermann`.
 
 ## Fonctionnement du bridge STM32
 

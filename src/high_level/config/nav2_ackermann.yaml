@@ -1,13 +1,5 @@
 # Géométrie reprise de archive_rosconfr2026/race_path_follower/params/nav2_params.yaml.
 # Configuration de départ pour les premiers essais à faible vitesse.
-amcl:
-  ros__parameters:
-    base_frame_id: base_footprint
-    global_frame_id: map
-    odom_frame_id: odom
-    scan_topic: scan
-    robot_model_type: nav2_amcl::DifferentialMotionModel
-
 bt_navigator:
   ros__parameters:
     global_frame: map
@@ -16,7 +8,7 @@ bt_navigator:
     navigators: [navigate_to_pose]
     navigate_to_pose:
       plugin: nav2_bt_navigator::NavigateToPoseNavigator
-    default_nav_to_pose_bt_xml: "$(find-pkg-share low_level)/config/navigate_to_pose.xml"
+    default_nav_to_pose_bt_xml: "$(find-pkg-share high_level)/config/navigate_to_pose.xml"
     error_code_names: [compute_path_error_code, follow_path_error_code]
 
 controller_server:

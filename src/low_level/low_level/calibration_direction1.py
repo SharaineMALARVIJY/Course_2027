@@ -6,7 +6,7 @@ import os
 import select
 import time
 
-from low_level_configuration import empattement, section
+from low_level_configuration import empattement_profil
 from std_srvs.srv import Trigger
 import yaml
 
@@ -26,7 +26,7 @@ class CalibrationDirectionMax(MesureDirection):
             'derive_max_m': 0.15, 'derive_cap_deg': 10.0, 'cap_max_deg': 110.0,
         })
         p = self.reglages
-        self.empattement = empattement(section(yaml.safe_load(self.yaml_profil), 'navigation'))
+        self.empattement = empattement_profil(yaml.safe_load(self.yaml_profil))
         if not (0 < p['seuil_plateau_deg'] < 1 and
                 p['tolerance_mesures_deg'] > 0 and
                 -30 <= p['limite_droite_deg'] < 0 < p['limite_gauche_deg'] <= 30):

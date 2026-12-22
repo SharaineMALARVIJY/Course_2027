@@ -1,4 +1,4 @@
-"""Contrat du profil et prérequis locaux ou externes de la navigation."""
+"""Contrat du profil matériel."""
 
 import math
 from pathlib import Path
@@ -9,35 +9,42 @@ import yaml
 
 PAQUET = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PAQUET / 'low_level'))
-from low_level_configuration import empattement, option, section, verifier_sources_navigation
+from low_level_configuration import configuration_materiel, empattement, empattement_profil, option
 
 
 class TestConfigurationRobot(unittest.TestCase):
     def test_sorbonne1(self):
         profil = yaml.safe_load((PAQUET / 'config' / 'sorbonne1.yaml').read_text())
-        self.assertEqual(empattement(profil['navigation']), 0.257)
-        self.assertFalse(option(profil['launch'], 'imu'))
-        self.assertTrue(option(profil['launch'], 'odom', True))
-        self.assertFalse(option(profil['launch'], 'nav2'))
-        self.assertTrue(option(profil['launch'], 'slam'))
+        self.assertEqual(empattement_profil(profil), 0.257)
+        self.assertTrue(option(profil['odom'], 'enabled', True))
+        self.assertTrue(option(profil['lidar'], 'enabled'))
+        self.assertFalse(option(profil['twist_to_ackermann'], 'enabled'))
+        self.assertFalse(option(profil['sonar'], 'publish_range'))
+        self.assertFalse(option(profil['imu'], 'publish_imu'))
+        self.assertFalse(option(profil['camera_pi'], 'enabled'))
+        self.assertFalse(option(profil['realsense'], 'enabled'))
 
-    def test_ancien_profil_et_valeurs_invalides(self):
-        self.assertEqual(empattement(section({}, 'navigation')), 0.257)
+    def test_defauts_et_valeurs_invalides(self):
+        self.assertEqual(empattement_profil({}), 0.257)
         for valeur in (0, -1, math.nan, math.inf, '0.257', True):
             with self.subTest(valeur=valeur), self.assertRaises(ValueError):
                 empattement({'empattement_m': valeur})
         with self.assertRaises(ValueError):
             option({'odom': 'false'}, 'odom')
 
-    def test_sources_navigation(self):
-        verifier_sources_navigation({}, odom=True, lidar=True)
-        for option_invalide, odom, lidar in (
-            ('launch.odom', False, True),
-            ('launch.lidar.enabled', True, False),
-        ):
-            with self.subTest(option=option_invalide), self.assertRaisesRegex(ValueError, option_invalide):
-                verifier_sources_navigation({}, odom=odom, lidar=lidar)
-        externe = {'odom_source': 'external', 'scan_source': 'external'}
-        verifier_sources_navigation(externe, odom=False, lidar=False)
-        with self.assertRaisesRegex(ValueError, 'désactiver launch.odom'):
-            verifier_sources_navigation(externe, odom=True, lidar=False)
+    def test_ancien_profil_materiel(self):
+        ancien = {
+            'navigation': {'empattement_m': 0.27, 'cmd_vel_topic': '/ancien_cmd_vel'},
+            'launch': {'odom': False, 'nav2': True, 'rviz2': True, 'imu': True,
+                       'lidar': {'enabled': True}, 'sonar': {'frame_id': 'sonar_test'}},
+        }
+        profil = configuration_materiel(ancien)
+        self.assertEqual(empattement_profil(profil), 0.27)
+        self.assertFalse(option(profil['odom'], 'enabled', True))
+        self.assertEqual(profil['twist_to_ackermann'],
+                         {'enabled': True, 'input_topic': '/ancien_cmd_vel'})
+        self.assertEqual(profil['sonar'], {'frame_id': 'sonar_test', 'publish_range': True})
+        self.assertTrue(option(profil['imu'], 'publish_imu'))
+        self.assertTrue(option(profil['lidar'], 'enabled'))
+        self.assertEqual(configuration_materiel(ancien | {'odom': {'enabled': True}})['odom'],
+                         {'enabled': True})

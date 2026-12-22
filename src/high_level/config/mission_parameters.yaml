@@ -1,0 +1,16 @@
+maps_dir: ~/ros2_ws/maps
+map: null
+use_sim_time: false
+
+mapping:
+  params_file: slam_toolbox_mapping.yaml
+
+localization:
+  mode: external
+  amcl:
+    params_file: amcl.yaml
+  slam_toolbox:
+    params_file: slam_toolbox_localization.yaml
+
+navigation:
+  params_file: nav2_ackermann.yaml

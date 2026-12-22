@@ -28,7 +28,6 @@
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>
   <exec_depend>rplidar_ros</exec_depend>
-  <exec_depend>slam_toolbox</exec_depend>
 
 
   <test_depend>ament_cmake_pytest</test_depend>

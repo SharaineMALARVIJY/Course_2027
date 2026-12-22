@@ -1,0 +1,7 @@
+amcl:
+  ros__parameters:
+    base_frame_id: base_footprint
+    global_frame_id: map
+    odom_frame_id: odom
+    scan_topic: scan
+    robot_model_type: nav2_amcl::DifferentialMotionModel

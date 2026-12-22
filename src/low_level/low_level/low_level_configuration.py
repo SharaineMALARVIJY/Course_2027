@@ -10,10 +10,10 @@ def section(configuration, nom):
     return valeur
 
 
-def empattement(navigation):
-    valeur = navigation.get('empattement_m', 0.257)
+def empattement(geometrie):
+    valeur = geometrie.get('empattement_m', 0.257)
     if type(valeur) not in (int, float) or not math.isfinite(valeur) or valeur <= 0:
-        raise ValueError('navigation.empattement_m doit être une distance positive en mètres')
+        raise ValueError('geometrie.empattement_m doit être une distance positive en mètres')
     return float(valeur)
 
 
@@ -24,14 +24,26 @@ def option(configuration, nom, defaut=False):
     return valeur
 
 
-def verifier_sources_navigation(navigation, odom, lidar):
-    for cle, option_launch, actif in (
-        ('odom_source', 'launch.odom', odom),
-        ('scan_source', 'launch.lidar.enabled', lidar),
-    ):
-        source = navigation.get(cle, 'local')
-        if source not in ('local', 'external'):
-            raise ValueError(f'navigation.{cle} doit valoir local ou external')
-        if (source == 'local') != actif:
-            etat = 'activer' if source == 'local' else 'désactiver'
-            raise ValueError(f'Navigation : {etat} {option_launch} avec navigation.{cle}: {source}')
+def empattement_profil(configuration):
+    cle = 'geometrie' if 'geometrie' in configuration else 'navigation'
+    return empattement(section(configuration, cle))
+
+
+def configuration_materiel(configuration):
+    if 'launch' not in configuration:
+        return configuration
+
+    # Les anciens profils matériels restent lisibles. Un bloc au nouveau format
+    # est prioritaire sur son équivalent dans l'ancien bloc launch.
+    lancement = section(configuration, 'launch')
+    navigation = section(configuration, 'navigation')
+    return {
+        'odom': {'enabled': lancement.get('odom', True)},
+        'twist_to_ackermann': {'enabled': lancement.get('nav2', False),
+                               'input_topic': navigation.get('cmd_vel_topic', '/cmd_vel')},
+        'sonar': {**section(lancement, 'sonar'), 'publish_range': lancement.get('rviz2', False)},
+        'imu': {'publish_imu': lancement.get('imu', False)},
+        'lidar': section(lancement, 'lidar'),
+        'camera_pi': section(lancement, 'camera_pi'),
+        'realsense': section(lancement, 'realsense'),
+    } | configuration
