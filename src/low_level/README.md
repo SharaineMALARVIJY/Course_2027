@@ -173,6 +173,51 @@ Vérifier la résolution et la matrice `k` du topic `camera_info`. Si le mode
 capteur ou la résolution change, vérifier la calibration pour le nouveau
 flux. [Tutoriel camera_calibration](https://index.ros.org/p/camera_calibration/)
 
+### Comparer les capteurs avec le lidar
+
+Voiture immobile sur un sol plat, viser un mur vertical et mat, large et
+sans obstacle dans le secteur observé. La commande ajuste la droite du
+mur à partir de vingt scans. Donner avec `--distance` la distance
+approximative depuis le lidar, en mètres. Le résidu affiché mesure la
+cohérence de l’ajustement. Slamtec annonce une exactitude de ±30 mm pour
+le C1 dans ses conditions d’essai.
+[Spécifications du C1](https://www.slamtec.com/en/c1/spec)
+
+Pour le sonar arrière, activer `sonar_actif` et `sonar.publish_range`.
+Placer la voiture dos à un mur assez large pour rester visible dans le
+scan de part et d’autre du châssis. Refaire la mesure à deux ou trois
+distances et garder la voiture à l’arrêt pendant chaque acquisition.
+
+```sh
+ros2 run low_level mesure_mur_lidar.py --cote arriere --distance 0.9 --sonar
+```
+
+La commande compare la médiane de `/range` à la distance attendue sur
+l’axe de `sonar_link`. Un écart constant peut venir à la fois de la pose
+du sonar et de son biais de mesure. Une cote approximative depuis les
+transducteurs suffit pour aider à les distinguer.
+
+Pour la caméra Pi, calibrer d’abord le flux avec la mire et vérifier
+`camera_info`. Fixer ensuite un damier à plat sur un mur mat devant la
+voiture, à la hauteur visible par la caméra. Le lidar doit voir ce même
+mur. Utiliser une mire papier plaquée sur la surface pour cette mesure.
+Garder le damier immobile, visible en entier et à environ 0,7 à 1,2 m.
+Indiquer la taille réelle d’une case et les coins intérieurs.
+
+```sh
+ros2 run low_level mesure_mur_lidar.py --distance 0.9 --camera 0.025 --damier 8 6
+```
+
+L’outil estime `camera_pi.pose[0]` et affiche son recul par rapport au
+lidar. Il utilise l’orientation et le décalage latéral déjà déclarés
+dans les TF, donc vérifier d’abord que la caméra regarde bien vers le
+mur avec le roulis et le tangage du montage renseignés. Refaire la
+mesure à une autre distance avant de reporter la valeur. Si le montage
+est centré, `y = 0` est le point de départ commun. Mesurer au mètre la
+hauteur relative des capteurs et l’empattement, que le scan horizontal
+du mur ne détermine pas. L’outil affiche les résultats et ne modifie
+pas le profil.
+
 ## Fonctionnement du bridge STM32
 
 Le bridge convertit les consignes Ackermann en trames série, reconstitue
