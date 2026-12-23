@@ -24,7 +24,7 @@ ASSERVISSEMENT_DEFAUT = {
 OFFSETS_DIRECTION = ('direction_offset_avant_deg', 'direction_offset_arriere_deg')
 
 
-# Compléter les anciens YAML. Le profil de démarrage embarqué à restaurer
+# Valeurs par défaut des champs omis. Le profil de démarrage embarqué à restaurer
 # est lu dans default_stm32.yaml par le bridge.
 PROFIL_DEFAUT = {
     'nom_affiche': '--CoVAPSy 2026--',
@@ -74,34 +74,13 @@ def chemin_profil(nom_profil, fichier_profil=''):
 
 
 def charger_profil(nom_profil):
-    """Lire les paramètres ROS et compléter les champs des anciens profils."""
+    """Lire les paramètres ROS et appliquer les valeurs par défaut."""
     fichier = chemin_profil(nom_profil)
     parametres = parameter_dict_from_yaml_file(str(fichier), target_nodes=['bridge_stm32'])
     valeurs = {nom: Parameter.from_parameter_msg(champ).value for nom, champ in parametres.items()}
-    if 'angle_max_deg' in valeurs:
-        amplitude = valeurs['angle_max_deg']
-        if type(amplitude) not in (int, float) or not 0 < amplitude <= 90:
-            raise ValueError(f'Ancien angle maximal invalide dans {fichier}')
-        valeurs.setdefault('angle_max_gauche_deg', float(amplitude))
-        valeurs.setdefault('angle_max_droite_deg', -float(amplitude))
     for champ in ('angle_max_gauche_deg', 'angle_max_droite_deg'):
         if type(valeurs.get(champ)) is int:
             valeurs[champ] = float(valeurs[champ])
-    # Compléter les champs directionnels des anciens fichiers YAML.
-    for ancien, champs in (
-        ('direction_offset_deg', OFFSETS_DIRECTION),
-        ('kp', ('kp_avant', 'kp_arriere')),
-        ('ti', ('ti_avant',)),
-    ):
-        if ancien in valeurs:
-            for champ in champs:
-                valeurs.setdefault(champ, valeurs[ancien])
-    if 'ti_arriere' not in valeurs and ('ti' in valeurs or 'Gain_Ki_Reverse' in valeurs):
-        ti = valeurs.get('ti_avant', PROFIL_DEFAUT['ti_avant'])
-        gain = valeurs.get('Gain_Ki_Reverse', 2.0)
-        if type(gain) is not float or not 1 / ECHELLE_PROFIL <= gain <= PROFIL_MAX_TRANSMISSIBLE or type(ti) is not float:
-            raise ValueError(f"Anciens gains PI invalides dans {fichier}")
-        valeurs['ti_arriere'] = ti / gain
     return {nom: valeurs.get(nom, defaut) for nom, defaut in PROFIL_DEFAUT.items()}
 
 

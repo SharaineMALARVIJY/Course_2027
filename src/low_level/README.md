@@ -69,7 +69,7 @@ ou un autre producteur de commandes Ackermann.
 
 | Clé | Rôle |
 | --- | --- |
-| `geometrie.empattement_m` | Empattement commun à la conversion et à la calibration du braquage, soit 0,257 m sur Sorbonne1. |
+| `geometrie.empattement_m` | Empattement commun à la conversion et à la calibration du braquage, soit 0,2615 m sur Sorbonne1. |
 | `odom.enabled` | Démarre l’odométrie STM32. Activée par défaut. |
 | `twist_to_ackermann.enabled` | Démarre le convertisseur de commandes Twist → Ackermann. Désactivé par défaut. |
 | `twist_to_ackermann.input_topic`, `twist_to_ackermann.output_topic` | Topics d’entrée et de sortie du convertisseur. Par défaut `/cmd_vel` et `/cmd_ackermann`. |
@@ -85,138 +85,61 @@ Le lancement publie `base_footprint → base_link`.
 Les poses des capteurs et la calibration de la caméra se règlent avec
 [les mesures de montage et de calibration](#mesurer-les-poses-et-calibrer-les-capteurs).
 
-Les anciens profils restent utilisables pour les capteurs, l’odométrie,
-l’empattement et le convertisseur. Après avoir démarré `car_bringup` sur la
-Pi, utiliser `mapping.launch.py` pour cartographier ou
-`navigation.launch.py` pour naviguer. Pour Nav2, activer aussi
-`twist_to_ackermann.enabled` dans le profil matériel. Le choix de la carte et
-du localiseur se fait dans la mission `high_level`. RViz2 se lance sur le Mac.
-Voir les [commandes et réglages de high_level](../high_level/README.md#cartographier-et-naviguer).
+Pour cartographier, naviguer ou ouvrir RViz2, suivre le
+[guide high_level](../high_level/README.md#cartographier-et-naviguer).
 
-Le module Pi utilise `camera_ros`, importé dans `src/camera_ros` par
-`vcs import`. Sur la Pi Sorbonne1, le module IMX708 utilise la libcamera
-Raspberry Pi déjà installée sous `/usr/local`. Pour compiler le pilote dans
-le workspace avec cette bibliothèque, depuis `~/ros2_ws` :
+La caméra Pi utilise `camera_ros`, importé par `vcs import`. Sur Sorbonne1,
+compiler ce pilote avec la libcamera Raspberry Pi installée sous `/usr/local`.
 
 ```sh
-source /opt/ros/jazzy/setup.bash
 PKG_CONFIG_PATH="/usr/local/lib/aarch64-linux-gnu/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" \
   colcon build --symlink-install --packages-select camera_ros --allow-overriding camera_ros
 source install/setup.bash
 ```
 
-La RealSense utilise `realsense2_camera`. Les pilotes caméra sont
-nécessaires seulement si le capteur correspondant est activé. Vérifier
-la résolution et les flux disponibles sur le modèle monté. Pour le sonar
-SRF10, `/range` reprend la plage de
-[covariances_capteurs.yaml](config/covariances_capteurs.yaml) et exclut
-les trames invalides ou hors plage.
+La RealSense utilise `realsense2_camera`. Chaque pilote est requis si le
+capteur correspondant est activé.
 
 ### Mesurer les poses et calibrer les capteurs
 
-Chaque pose de montage est écrite `[x, y, z, roll, pitch, yaw]` en mètres et
-radians à partir de `base_link`. Mesurer avec le repère du véhicule
-(X vers l’avant, Y vers la gauche, Z vers le haut) et garder une origine
-commune à tous les capteurs. Dans le [modèle TT-02](../webots_sim/resource/TT02_jaune_cam.urdf),
-le milieu de l’essieu arrière définit cette origine. Pour vérifier
-l’empattement réel, mesurer de centre de roue à centre de roue sur les deux
-côtés, roues droites. Le [TT-02 standard](https://www.tamiya.com/english/products/57986/index.html),
-Webots et l’archive utilisent 257 mm.
+Le milieu de l’essieu arrière, à la hauteur de son axe, est l’origine de
+`base_link`. Mesurer les positions en mètres avec X vers l’avant, Y vers
+la gauche et Z vers le haut. Les poses dans le profil suivent l’ordre
+`[x, y, z, roll, pitch, yaw]`, avec les angles en radians.
 
-| Capteur | Référence disponible et mesure à reporter |
-| --- | --- |
-| Lidar | [Le lancement de 2026](../../archive_rosconfr2026/monPaquetCoVAPSYR/launch/car_bringup.launch.py) utilisait `[0.10, 0, 0.10, 0, 0, π]`, repris dans Sorbonne1. |
-| Sonar SRF10 | Sorbonne1 reprend la position du sonar arrière commenté dans [Webots](../webots_sim/protos/TT02_2025a_camera.proto), à `[-0.20, 0, 0.05]`. Le yaw de π oriente l’axe X de `sonar_link` vers l’arrière avec Z vers le haut. Vérifier la position au milieu des deux transducteurs et l’orientation du faisceau sur la voiture. |
-| Caméra Pi | Sorbonne1 reprend la pose mécanique `[0.245, 0, 0.105, 0, 0, 0]` de [l’URDF simulé](../webots_sim/resource/TT02_jaune_cam.urdf). Vérifier que le centre de l’objectif et la direction de visée correspondent au montage réel. Le lancement de la [caméra réelle en 2026](../../archive_rosconfr2026/monPaquetCoVAPSYR/launch/camera.launch.py) réglait la sortie à 800 × 600. |
-| RealSense | Le pilote fournit les intrinsics dans `camera_info` et les TF internes de la caméra. Mesurer la pose de montage du repère racine du pilote, `camera_link` par défaut. Si le pilote renomme son repère, faire correspondre `realsense.frame_id`. [Repères RealSense ROS](https://github.com/realsenseai/realsense-ros) |
-
-Dans Sorbonne1, `camera_pi.pose` décrit la pose du support
-`pi_camera_link`, avec X dans la direction de visée et Z vers le haut
-pour un montage horizontal. Quand la caméra est activée, le launch ajoute la
-rotation standard vers `pi_camera_optical_frame`, utilisé dans les images.
-Avec `pose: null`, une TF externe peut relier `base_link` au support.
-Les anciens profils sans `mount_frame_id` continuent à décrire directement
-la pose du repère optique. [Convention ROS REP 103](https://www.ros.org/reps/rep-0103.html)
+Les poses du lidar, du sonar arrière et de la caméra dans
+[Sorbonne1](config/sorbonne1.yaml) sont des estimations du montage réel.
+La caméra est à 9 cm derrière le lidar. Sa hauteur relative de 6 cm reste
+à vérifier. Le launch ajoute la rotation standard du support
+`pi_camera_link` vers `pi_camera_optical_frame`. Pour une pose fournie
+par un autre nœud TF, utiliser `pose: null`.
 
 Pour vérifier le sonar, activer `sonar.publish_range` et `sonar_actif`,
 puis comparer `/range` à plusieurs distances connues face à une cible
-plane et perpendiculaire au faisceau. Sans série de mesures, la variance
-reste inconnue. La portée et l’ouverture nominales viennent de
-[covariances_capteurs.yaml](config/covariances_capteurs.yaml).
+plane et perpendiculaire au faisceau. La portée et l’ouverture nominales
+sont décrites dans [covariances_capteurs.yaml](config/covariances_capteurs.yaml).
 
-**Calibration intrinsèque de la caméra Pi.** Fixer la résolution de sortie
-et, si nécessaire, le mode capteur avec `rpicam-hello --list-cameras` sur
-la Pi lorsqu’il est installé. Activer `camera_pi.enabled` pour la
-calibration, puis repérer les noms réels des interfaces.
+**Calibration intrinsèque de la caméra Pi.** Quand `camera_pi.enabled`
+vaut `true`, le pilote charge le
+[YAML IMX708 à 640 × 480](config/sorbonne1_imx708_640x480.yaml) et publie
+les matrices dans `/camera_pi/camera/camera_info` (`sensor_msgs/msg/CameraInfo`).
+L’image brute est publiée sur `/camera_pi/camera/image_raw`.
 
-```sh
-ros2 topic list | rg '/camera_pi/.*/image_raw$'
-ros2 service list | rg '/camera_pi/.*/set_camera_info$'
-```
-
-Depuis un poste avec `camera_calibration` et le même domaine ROS, utiliser
-les chemins trouvés ci-dessus. L’exemple suppose un damier de 8 × 6
-intersections intérieures et des cases de 25 mm.
+Pour refaire la calibration, afficher ou imprimer le
+[damier PNG](config/mire-9x7-cases-8x6-coins.png). Mesurer la largeur des neuf
+cases hors bordure, conserver la résolution et démarrer le pilote avec
+une URL de fichier accessible en écriture ou avec son URL par défaut dans
+`~/.ros/camera_info`. Depuis un poste avec `camera_calibration` sur le même
+domaine ROS, remplacer `180` par la largeur mesurée en millimètres.
 
 ```sh
-ros2 run camera_calibration cameracalibrator --size 8x6 --square 0.025 --ros-args \
-  -r image:=/camera_pi/camera/image_raw \
-  -r camera/set_camera_info:=/camera_pi/camera/set_camera_info
+ros2 run low_level calibration_camera.py --cases 9 7 --largeur-mm 180
 ```
 
-Présenter le damier à plusieurs distances et angles, y compris vers les
-bords de l’image, puis choisir **Calibrate** et **Save**. Récupérer
-`ost.yaml` dans `/tmp/calibrationdata.tar.gz` sur le poste qui exécute
-l’outil. Copier ce fichier sur la Pi, renseigner son URL `file:///`
-dans `camera_pi.parameters.camera_info_url` et relancer le pilote.
-Vérifier la résolution et la matrice `k` du topic `camera_info`. Si le mode
-capteur ou la résolution change, vérifier la calibration pour le nouveau
-flux. [Tutoriel camera_calibration](https://index.ros.org/p/camera_calibration/)
-
-### Comparer les capteurs avec le lidar
-
-Voiture immobile sur un sol plat, viser un mur vertical et mat, large et
-sans obstacle dans le secteur observé. La commande ajuste la droite du
-mur à partir de vingt scans. Donner avec `--distance` la distance
-approximative depuis le lidar, en mètres. Le résidu affiché mesure la
-cohérence de l’ajustement. Slamtec annonce une exactitude de ±30 mm pour
-le C1 dans ses conditions d’essai.
-[Spécifications du C1](https://www.slamtec.com/en/c1/spec)
-
-Pour le sonar arrière, activer `sonar_actif` et `sonar.publish_range`.
-Placer la voiture dos à un mur assez large pour rester visible dans le
-scan de part et d’autre du châssis. Refaire la mesure à deux ou trois
-distances et garder la voiture à l’arrêt pendant chaque acquisition.
-
-```sh
-ros2 run low_level mesure_mur_lidar.py --cote arriere --distance 0.9 --sonar
-```
-
-La commande compare la médiane de `/range` à la distance attendue sur
-l’axe de `sonar_link`. Un écart constant peut venir à la fois de la pose
-du sonar et de son biais de mesure. Une cote approximative depuis les
-transducteurs suffit pour aider à les distinguer.
-
-Pour la caméra Pi, calibrer d’abord le flux avec la mire et vérifier
-`camera_info`. Fixer ensuite un damier à plat sur un mur mat devant la
-voiture, à la hauteur visible par la caméra. Le lidar doit voir ce même
-mur. Utiliser une mire papier plaquée sur la surface pour cette mesure.
-Garder le damier immobile, visible en entier et à environ 0,7 à 1,2 m.
-Indiquer la taille réelle d’une case et les coins intérieurs.
-
-```sh
-ros2 run low_level mesure_mur_lidar.py --distance 0.9 --camera 0.025 --damier 8 6
-```
-
-L’outil estime `camera_pi.pose[0]` et affiche son recul par rapport au
-lidar. Il utilise l’orientation et le décalage latéral déjà déclarés
-dans les TF, donc vérifier d’abord que la caméra regarde bien vers le
-mur avec le roulis et le tangage du montage renseignés. Refaire la
-mesure à une autre distance avant de reporter la valeur. Si le montage
-est centré, `y = 0` est le point de départ commun. Mesurer au mètre la
-hauteur relative des capteurs et l’empattement, que le scan horizontal
-du mur ne détermine pas. L’outil affiche les résultats et ne modifie
-pas le profil.
+Présenter le damier à plusieurs distances et inclinaisons en couvrant
+différentes zones de l’image. Cliquer sur **Calibrate**, puis **Commit**
+pour transmettre le résultat au pilote. Vérifier `camera_info` puis
+copier le YAML validé dans `config/` pour le conserver dans le dépôt.
 
 ## Fonctionnement du bridge STM32
 
@@ -257,13 +180,9 @@ tourne. Le profil définit notamment les seuils PWM, les offsets et les
 butées de direction, les gains de propulsion et le délai du watchdog.
 Sur Sorbonne1, le watchdog vaut 500 ms et le sonar est désactivé.
 
-Le format UART `pwm3` exige des versions compatibles du firmware et du bridge. Le watchdog demande un arrêt régulé. Le démarrage et le désarmement explicite incluent une poussée avant de 40 ms. Les profils UART antérieurs à `pwm3` sont refusés. Voir les [essais ESC](../../stm32/machine-etats-esc.md) avant roulage. Le bloc UART
-`pwm3,min_av,max_av,min_ar,max_ar,seuil_armement_ar` remplace les deux plafonds de vitesse
-après le filtre de fourche. Les anciens YAML sans seuils reçoivent les
-valeurs par défaut. Les anciennes clés de vitesse ne limitent plus les
-consignes. La plage encodable reste de −4,000 à +95,999 m/s.
-Les seuils sont des entiers en µs et doivent respecter
-`1000 ≤ max_ar < min_ar < 1480 < min_av < max_av ≤ 2000`.
+Le bridge et le firmware doivent tous deux utiliser le format UART `pwm3`.
+Le démarrage et le désarmement explicite incluent une poussée avant de 40 ms.
+Consulter les [essais ESC](../../stm32/machine-etats-esc.md) avant roulage.
 
 À l’arrêt, on peut par exemple demander l’activation du sonar sur un
 véhicule équipé ou afficher le diagnostic de propulsion :
@@ -296,33 +215,29 @@ ou perd son exclusivité, puis tente de restaurer le profil initial.
 
 ### Paramètres de profil
 
-Les valeurs ci-dessous correspondent au
-[profil Sorbonne1](config/sorbonne1.yaml). Les plages sont celles
-acceptées par le bridge.
+Les valeurs actives figurent dans [sorbonne1.yaml](config/sorbonne1.yaml).
+Les plages ci-dessous sont celles acceptées par le bridge.
 
-| Paramètre | Sorbonne1 | Effet et valeurs acceptées |
-| --- | --- | --- |
-| `nom_affiche` | `-Sorbonne1 2027-` | Nom sur l’écran. 1 à 16 caractères ASCII imprimables, virgule exclue. |
-| `angle_max_gauche_deg`, `angle_max_droite_deg` | +25° / −25° | Angles véhicule initiaux, à mesurer. Gauche positive, droite négative, jusqu’à 90° en valeur absolue, résolution 0,1°. Deux champs signés en dixièmes après Ti arrière. |
-| `direction_centre_deg` | 0° | Angle de référence et de retour lorsque la commande expire. Entier strictement entre les butées. |
-| `direction_offset_avant_deg`, `direction_offset_arriere_deg` | −2,5° / −8,1° | Corrections de braquage selon le signe de la consigne. De −25° à +25°, par pas de 0,1°. Une consigne de vitesse nulle utilise l’offset avant tant que la commande reste active. |
-| `direction_gauche_deg`, `direction_droite_deg` | +28° / −21° | Positions servo aux angles maximaux. Entiers avec `−30 ≤ droite < centre < gauche ≤ 30`. |
-| `pwm_min_av_us`, `pwm_max_av_us` | 1545 / 1850 µs | Début et pleine puissance avant. Le minimum sert aussi au réarmement. |
-| `pwm_min_ar_us`, `pwm_max_ar_us` | 1370 / 1065 µs | Début et pleine puissance arrière. La largeur diminue quand l’effort augmente. |
-| `watchdog_ms` | 500 ms | Délai sans consigne valide avant consigne de vitesse nulle et recentrage. Entier de 100 à 10 000 ms. |
-| `fourche_filtre_us` | 20 µs | Durée minimale à l’état bas d’une impulsion de la fourche. Entier de 1 à 100 µs. À augmenter progressivement si la vitesse fluctue à l’arrêt. Voir le [réglage du filtre](../../stm32/README.md#régler-le-filtre-de-la-fourche-optique). |
-| `kp_avant`, `kp_arriere` | 0,050 / 0,050 | Gains proportionnels du PI, de 0 à 1. |
-| `ti_avant`, `ti_arriere` | 0,480 / 0,200 s | Temps d’intégration du PI, de 0,05 à 10 s. À Kp fixe, un Ti plus court accélère la correction intégrale. |
-| `integrale_max_avant`, `integrale_max_arriere` | 1,00 / 0,30 | Bornes en valeur absolue de la contribution intégrale, de 0 à 1. |
-| `anticipation_facteur` | 0,128 par m/s | Commande ajoutée par m/s de vitesse cible, commune aux deux sens. De 0 à 99,999999. |
-| `anticipation_max` | 0,048 | Plafond de cette anticipation, de 0 à 1 en commande normalisée. |
-| `pwm_seuil_armement_ar_us` | 1425 µs | PWM maximal de préparation du recul. Entier entre `pwm_min_ar_us` et 1429 inclus. Les corrections plus faibles donnent le neutre, sauf demande de recul. |
-| `frein` | 1,0 | Coefficient global k du PI en freinage, de 0,000001 à 5. Les profils avec frein négatif doivent être migrés. |
-| `sonar_actif` | `false` | Active la lecture du SRF10. Booléen. |
-| `telemetrie_debug` | `false` | Ajoute les données de propulsion publiées sur `/stm32_debug`. Booléen. |
-
-`profil` sélectionne le fichier au démarrage et `publication_hz` règle la
-cadence ROS du bridge. Ces deux paramètres pilotent le nœud ROS.
+| Paramètres | Effet et valeurs acceptées |
+| --- | --- |
+| `nom_affiche` | Nom sur l’écran. 1 à 16 caractères ASCII imprimables, virgule exclue. |
+| `angle_max_gauche_deg`, `angle_max_droite_deg` | Angles véhicule initiaux, à mesurer. Gauche positive, droite négative, jusqu’à 90° en valeur absolue, résolution 0,1°. Deux champs signés en dixièmes après Ti arrière. |
+| `direction_centre_deg` | Angle de référence et de retour lorsque la commande expire. Entier strictement entre les butées. |
+| `direction_offset_avant_deg`, `direction_offset_arriere_deg` | Corrections de braquage selon le signe de la consigne. De −25° à +25°, par pas de 0,1°. Une consigne de vitesse nulle utilise l’offset avant tant que la commande reste active. |
+| `direction_gauche_deg`, `direction_droite_deg` | Positions servo aux angles maximaux. Entiers avec `−30 ≤ droite < centre < gauche ≤ 30`. |
+| `pwm_min_av_us`, `pwm_max_av_us` | Début et pleine puissance avant. Le minimum sert aussi au réarmement. |
+| `pwm_min_ar_us`, `pwm_max_ar_us` | Début et pleine puissance arrière. La largeur diminue quand l’effort augmente. |
+| `watchdog_ms` | Délai sans consigne valide avant consigne de vitesse nulle et recentrage. Entier de 100 à 10 000 ms. |
+| `fourche_filtre_us` | Durée minimale à l’état bas d’une impulsion de la fourche. Entier de 1 à 100 µs. À augmenter progressivement si la vitesse fluctue à l’arrêt. Voir le [réglage du filtre](../../stm32/README.md#régler-le-filtre-de-la-fourche-optique). |
+| `kp_avant`, `kp_arriere` | Gains proportionnels du PI, de 0 à 1. |
+| `ti_avant`, `ti_arriere` | Temps d’intégration du PI, de 0,05 à 10 s. À Kp fixe, un Ti plus court accélère la correction intégrale. |
+| `integrale_max_avant`, `integrale_max_arriere` | Bornes en valeur absolue de la contribution intégrale, de 0 à 1. |
+| `anticipation_facteur` | Commande ajoutée par m/s de vitesse cible, commune aux deux sens. De 0 à 99,999999. |
+| `anticipation_max` | Plafond de cette anticipation, de 0 à 1 en commande normalisée. |
+| `pwm_seuil_armement_ar_us` | PWM maximal de préparation du recul. Entier entre `pwm_min_ar_us` et 1429 inclus. Les corrections plus faibles donnent le neutre, sauf demande de recul. |
+| `frein` | Coefficient global k du PI en freinage, de 0,000001 à 5. |
+| `sonar_actif` | Active la lecture du SRF10. Booléen. |
+| `telemetrie_debug` | Ajoute les données de propulsion publiées sur `/stm32_debug`. Booléen. |
 
 ## Calibrer les angles maximaux de direction
 

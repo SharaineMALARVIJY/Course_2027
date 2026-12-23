@@ -9,7 +9,7 @@ from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, LogI
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
-from low_level_configuration import configuration_materiel, empattement_profil, option, section
+from low_level_configuration import empattement_profil, option, section
 import yaml
 
 
@@ -37,7 +37,7 @@ def demarrer(context):
     if not nom or Path(nom).name != nom or nom in ('.', '..'):
         raise ValueError(f'Nom de profil invalide : {nom!r}')
     chemin = Path(get_package_share_directory('low_level')) / 'config' / f'{nom.lower()}.yaml'
-    configuration = configuration_materiel(yaml.safe_load(chemin.read_text()))
+    configuration = yaml.safe_load(chemin.read_text())
     odom = section(configuration, 'odom')
     convertisseur = section(configuration, 'twist_to_ackermann')
     sonar = section(configuration, 'sonar')
@@ -88,18 +88,15 @@ def demarrer(context):
         params = section(camera, 'parameters')
         actions.append(Node(package='camera_ros', executable='camera_node',
                             namespace='camera_pi', parameters=[params], output='screen'))
-        support = camera.get('mount_frame_id')
+        support = camera.get('mount_frame_id', 'pi_camera_link')
         pose = camera.get('pose')
-        if support is not None:
-            optique = params['frame_id']
-            if not isinstance(support, str) or not support.strip() or support in ('base_link', optique):
-                raise ValueError('camera_pi.mount_frame_id doit désigner un repère de support distinct')
-            if pose is not None:
-                actions.append(transform('base_link', support, pose))
-            # REP 103 : X à droite, Y vers le bas et Z vers l'avant dans le repère optique.
-            actions.append(transform(support, optique, (0., 0., 0., -pi / 2, 0., -pi / 2)))
-        elif pose is not None:
-            actions.append(transform('base_link', params['frame_id'], pose))
+        optique = params['frame_id']
+        if not isinstance(support, str) or not support.strip() or support in ('base_link', optique):
+            raise ValueError('camera_pi.mount_frame_id doit désigner un repère de support distinct')
+        if pose is not None:
+            actions.append(transform('base_link', support, pose))
+        # REP 103 : X à droite, Y vers le bas et Z vers l'avant dans le repère optique.
+        actions.append(transform(support, optique, (0., 0., 0., -pi / 2, 0., -pi / 2)))
     if option(realsense, 'enabled'):
         params = section(realsense, 'parameters')
         actions.append(inclure('realsense2_camera', 'rs_launch.py', params))

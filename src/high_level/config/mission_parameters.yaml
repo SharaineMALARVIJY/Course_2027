@@ -1,12 +1,12 @@
 maps_dir: ~/ros2_ws/maps
-map: null
-use_sim_time: false
+map: null  # Nom dans maps_dir, chemin vers un YAML AMCL ou chemin de graphe SLAM Toolbox.
+use_sim_time: false  # true pour utiliser /clock, par exemple en simulation.
 
 mapping:
   params_file: slam_toolbox_mapping.yaml
 
 localization:
-  mode: external
+  mode: external  # amcl (carte YAML) | slam_toolbox (graphe) | external (localisation fournie ailleurs).
   amcl:
     params_file: amcl.yaml
   slam_toolbox:

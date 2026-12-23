@@ -24,58 +24,63 @@ bridge_stm32:
     pwm_max_ar_us: 1065
     pwm_seuil_armement_ar_us: 1425
     frein: 1.0
-    sonar_actif: false
-    telemetrie_debug: false
+    sonar_actif: false  # true pour activer les mesures du sonar arrière sur le STM32.
+    telemetrie_debug: false  # true pour publier /stm32_debug.
 
 geometrie:
-  empattement_m: 0.257  # TT-02 standard. Vérifier de centre de roue à centre de roue.
+  empattement_m: 0.2615  # Mesuré de centre de roue à centre de roue.
 
 odom:
-  enabled: true
+  enabled: true  # fournis /odom et sa TF.
 
 twist_to_ackermann:
-  enabled: false
+  enabled: true  # convertis /cmd_vel en commandes Ackermann.
   input_topic: /cmd_vel
   output_topic: /cmd_ackermann
 
 imu:
-  publish_imu: false
+  # Position mesurée approximative dans base_link : [0.06, 0.0, 0.11] m.
+  publish_imu: false  # publie /imu depuis la télémétrie STM32.
 
-# Poses des capteurs : [x, y, z, roll, pitch, yaw], en mètres et radians.
+# Origine de base_link : milieu de l’essieu arrière, à la hauteur de son axe.
+# Poses des capteurs : [x, y, z, roll, pitch, yaw], en mètres et radians. null pour une TF externe.
 sonar:
-  publish_range: false
+  publish_range: false  # publie /range si sonar_actif: true.
   frame_id: sonar_link
-  # Position du sonar arrière simulé. Le yaw oriente le faisceau vers l'arrière.
-  pose: [-0.20, 0.0, 0.05, 0.0, 0.0, 3.141592653589793]
+  # Sonar centré derrière l’essieu arrière. Le yaw oriente le faisceau vers l’arrière.
+  pose: [-0.07, 0.0, -0.005, 0.0, 0.0, 3.141592653589793]
 lidar:
-  enabled: true
-  pose: [0.10, 0.0, 0.10, 0.0, 0.0, 3.141592653589793]
+  enabled: true  # fourni /scan et sa TF.
+  # Sur ce montage, les retours utiles sont à l’avant et sur les côtés.
+  pose: [0.2265, 0.0, 0.08, 0.0, 0.0, 3.141592653589793]
   parameters:
     serial_port: /dev/serial/by-id/usb-Silicon_Labs_CP2102N_USB_to_UART_Bridge_Controller_c607add61764ef11a62ad8a9c169b110-if00-port0
     serial_baudrate: 460800
     frame_id: laser
-    scan_mode: Standard
+    scan_mode: Standard  # Choisir parmi les modes annoncés par le pilote pour le lidar connecté.
 camera_pi:
-  enabled: false
+  enabled: false  # true pour démarrer camera_ros.
   mount_frame_id: pi_camera_link
-  # Pose mécanique du support dans le modèle caméra Webots.
-  pose: [0.245, 0.0, 0.105, 0.0, 0.0, 0.0]
+  # Support à 9 cm derrière le lidar. Hauteur provisoire : 6 cm au-dessus du lidar, à vérifier.
+  pose: [0.1365, 0.0, 0.14, 0.0, 0.0, 0.0]
   parameters:
-    camera: 0
+    camera: 0  # Index parmi les caméras détectées par libcamera.
     width: 640
     height: 480
     frame_id: pi_camera_optical_frame
+    # Sélection automatique si sensor_mode est omis.
     # sensor_mode: "2304:1296"  # Exemple IMX708. Confirmer avec rpicam-hello --list-cameras.
-    # camera_info_url: file:///home/sorbonne/.ros/camera_info/sorbonne1_imx708_640x480.yaml
+    # Calibration intrinsèque pour ce module à 640 × 480.
+    camera_info_url: "package://low_level/config/sorbonne1_imx708_640x480.yaml"
 realsense:
-  enabled: false
+  enabled: false  # true pour démarrer realsense2_camera.
   pose: null  # Mesurer la pose du repère racine publié par le pilote.
   frame_id: camera_link
   parameters:
     # serial_no: "_123456789"  # utile si plusieurs caméras sont branchées
     enable_color: true
     enable_depth: true
-    rgb_camera.color_profile: 640x480x30
-    depth_module.depth_profile: 640x480x30
+    rgb_camera.color_profile: 640x480x30  # Largeur x hauteur x Hz, selon les modes du modèle.
+    depth_module.depth_profile: 640x480x30  # Largeur x hauteur x Hz, selon les modes du modèle.
     align_depth.enable: false
     pointcloud.enable: false

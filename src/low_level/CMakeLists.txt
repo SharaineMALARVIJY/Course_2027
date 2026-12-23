@@ -23,10 +23,10 @@ install(PROGRAMS
   low_level/calibration_propulsion1.py
   low_level/calibration_propulsion2.py
   low_level/validation_propulsion.py
-  low_level/mesure_mur_lidar.py
+  low_level/calibration_camera.py
   DESTINATION lib/${PROJECT_NAME}
 )
-ament_python_install_module(low_level/low_level_configuration.py)
+ament_python_install_module(low_level/modules/low_level_configuration.py)
 
 install(DIRECTORY low_level/modules
   DESTINATION lib/${PROJECT_NAME}
@@ -41,7 +41,6 @@ if(BUILD_TESTING)
   ament_add_pytest_test(test_braquage test/test_braquage.py)
   ament_add_pytest_test(test_configuration_robot test/test_configuration_robot.py)
   ament_add_pytest_test(test_navigation_ros test/test_navigation_ros.py)
-  ament_add_pytest_test(test_mesure_mur_lidar test/test_mesure_mur_lidar.py)
 endif()
 
 ament_package()

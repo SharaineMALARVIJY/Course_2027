@@ -6,7 +6,7 @@ import os
 import select
 import time
 
-from low_level_configuration import empattement_profil
+from modules.low_level_configuration import empattement_profil
 from std_srvs.srv import Trigger
 import yaml
 

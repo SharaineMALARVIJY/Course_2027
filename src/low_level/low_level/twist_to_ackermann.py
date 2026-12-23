@@ -9,7 +9,7 @@ import rclpy
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 
-from low_level_configuration import empattement
+from modules.low_level_configuration import empattement
 
 
 class TwistToAckermann(Node):
