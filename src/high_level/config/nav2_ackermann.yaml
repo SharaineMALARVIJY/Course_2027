@@ -32,7 +32,7 @@ controller_server:
       desired_linear_vel: 0.3
       min_approach_linear_velocity: 0.05
       use_rotate_to_heading: false
-      allow_reversing: false
+      allow_reversing: true
       use_collision_detection: true
 
 planner_server:
@@ -40,7 +40,7 @@ planner_server:
     planner_plugins: [GridBased]
     GridBased:
       plugin: nav2_smac_planner::SmacPlannerHybrid
-      motion_model_for_search: DUBIN  # DUBIN (avant) | REEDS_SHEPP (avant et arrière).
+      motion_model_for_search: REEDS_SHEPP  # DUBIN (avant) | REEDS_SHEPP (avant et arrière).
       minimum_turning_radius: 0.9
       tolerance: 0.20
       allow_unknown: false
