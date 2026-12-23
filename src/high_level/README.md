@@ -25,6 +25,15 @@ la carte par ROS et les fichiers de carte restent sur la Pi.
 ros2 launch high_level rviz.launch.py
 ```
 
+Sur le Mac avec ROS 2 Jazzy installé via Homebrew et Python 3.11,
+installer `lark` pour `ros2 launch` et `click` pour la téléopération clavier.
+Le dossier utilisateur rend ces modules accessibles au Python Homebrew
+utilisé par ROS, même si le workspace a aussi son propre venv.
+
+```sh
+pip3.11 install --target "$(python3.11 -m site --user-site)" lark click
+```
+
 Pendant que la cartographie tourne, enregistrer les deux formats sur la Pi.
 
 ```sh
@@ -51,7 +60,11 @@ dans le profil matériel et relancer `car_bringup`.
 | Vérifier la localisation seule dans RViz2 | `ros2 launch high_level localization.launch.py map:=circuit localizer:=amcl` |
 | Naviguer avec la cartographie ou un autre localiseur déjà démarré | `ros2 launch high_level navigation.launch.py localizer:=external` |
 
-`navigation.launch.py` démarre le localiseur sélectionné avec Nav2.
+`navigation.launch.py` démarre le localiseur sélectionné et attend sans limite
+que la transformation `map → base_link` soit disponible avant de lancer les
+serveurs Nav2. Avec AMCL, donner la pose initiale dans RViz2 pendant cette attente.
+Si les repères sont personnalisés, régler `global_frame` et `robot_base_frame`
+dans la section `wait_for_localization.ros__parameters` du YAML Nav2.
 `localization.launch.py` permet de vérifier où la voiture se situe sur la
 carte sans démarrer Nav2. Si ce launch tourne déjà, utiliser
 `localizer:=external` pour démarrer ensuite Nav2. Une seule source doit
@@ -62,7 +75,9 @@ ou corriger la pose estimée par SLAM Toolbox. Le chargement du graphe SLAM
 Toolbox utilise `map_start_pose` dans le YAML de localisation, par défaut
 `[0.0, 0.0, 0.0]` en mètres et radians. Vérifier l’alignement du scan avec
 la carte avant d’envoyer un objectif avec **2D Goal Pose**. Utiliser une
-seule source de commandes de conduite à la fois.
+seule source de commandes de conduite à la fois. Pour un échec récupérable,
+l’arbre de navigation peut faire reculer la voiture de 15 cm à 0,10 m/s
+avant de retenter la navigation.
 
 ### Configurer la mission
 
