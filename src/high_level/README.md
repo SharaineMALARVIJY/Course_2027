@@ -126,7 +126,7 @@ l’odométrie et les mesures lidar, sonar et STM32. Le bag inclut aussi
 `/collision_monitor_state` et `/cpu_usage`.
 
 Pour enregistrer la charge CPU de la Pi, lancer sur celle-ci
-`ros2 run high_level cpu_monitor`. Le nœud publie à 1 Hz l’utilisation
+`ros2 run low_level cpu_monitor.py`. Le nœud publie à 1 Hz l’utilisation
 CPU totale et par cœur, avec l’horodatage de la Pi. Le bag peut être lancé
 sur le Mac. Les topics des nœuds
 lancés après le début de l’enregistrement sont découverts automatiquement.

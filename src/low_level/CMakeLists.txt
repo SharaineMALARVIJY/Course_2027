@@ -18,6 +18,7 @@ install(PROGRAMS
   low_level/odom.py
   low_level/twist_to_ackermann.py
   low_level/stm32_sensors.py
+  low_level/cpu_monitor.py
   low_level/calibration_direction2.py
   low_level/calibration_direction1.py
   low_level/calibration_propulsion1.py

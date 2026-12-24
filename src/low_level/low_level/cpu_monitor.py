@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Publier l’utilisation CPU de la Pi à partir des compteurs Linux."""
 
 from pathlib import Path
@@ -59,3 +60,7 @@ def main():
     finally:
         node.destroy_node()
         rclpy.try_shutdown()
+
+
+if __name__ == '__main__':
+    main()

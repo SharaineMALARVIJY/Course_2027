@@ -36,4 +36,5 @@
   <export>
     <build_type>ament_cmake</build_type>
   </export>
+  <exec_depend>diagnostic_msgs</exec_depend>
 </package>
