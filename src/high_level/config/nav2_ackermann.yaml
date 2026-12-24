@@ -32,7 +32,7 @@ controller_server:
       desired_linear_vel: 0.3
       min_approach_linear_velocity: 0.05
       use_rotate_to_heading: false
-      allow_reversing: false
+      allow_reversing: true
       use_collision_detection: true
 
 planner_server:
@@ -40,7 +40,7 @@ planner_server:
     planner_plugins: [GridBased]
     GridBased:
       plugin: nav2_smac_planner::SmacPlannerHybrid
-      motion_model_for_search: DUBIN  # Le recul est réservé au dégagement BackUp.
+      motion_model_for_search: REEDS_SHEPP
       minimum_turning_radius: 0.9
       lookup_table_size: 8.0  # Fenêtre du cache de distances Reeds–Shepp, en mètres.
       tolerance: 0.20
@@ -123,7 +123,7 @@ velocity_smoother:
     scale_velocities: true
     feedback: OPEN_LOOP  # OPEN_LOOP (dernière consigne) | CLOSED_LOOP (odométrie).
     max_velocity: [0.3, 0.0, 0.34]
-    min_velocity: [0.0, 0.0, -0.34]
+    min_velocity: [-0.10, 0.0, -0.34]
     max_accel: [0.5, 0.0, 1.0]
     max_decel: [-0.5, 0.0, -1.0]
     velocity_timeout: 0.4

@@ -78,11 +78,13 @@ la carte avant d’envoyer un objectif avec **2D Goal Pose**. Utiliser une
 seule source de commandes de conduite à la fois. Pour un échec récupérable,
 l’arbre de navigation demande un recul en ligne droite de 15 cm à
 0,10 m/s, avec un délai de 3 s. Le comportement BackUp conserve ses
-vérifications de la costmap locale. Le nœud `sonar_backup_guard` autorise
-sa consigne si `/range` publie depuis `sonar_link` une distance valide
-de plus de 30 cm, horodatée depuis moins de 250 ms. Sinon la consigne est
-nulle. La marche avant continue de passer par le Collision Monitor et son
-lidar. Les seuils de recul sont dans `nav2_ackermann.yaml`.
+vérifications de la costmap locale. Les trajectoires Reeds–Shepp peuvent
+aussi inclure des reculs avec braquage. Elles passent par le Collision
+Monitor et son lidar, puis par le contrôle du sonar pour les consignes
+de recul. Le nœud `sonar_backup_guard` limite les deux types de recul à
+0,10 m/s et les autorise si `/range` publie depuis `sonar_link` une
+distance valide de plus de 30 cm, horodatée depuis moins de 250 ms.
+Sinon la consigne est nulle. Les seuils sont dans `nav2_ackermann.yaml`.
 
 Les distances du sonar restent celles du STM32. Le seuil s’applique aux
 mesures valides reçues. Une absence d’écho rejetée par le firmware ne

@@ -9,7 +9,7 @@ bridge_stm32:
     direction_gauche_deg: 27  # position du servo pour angle_max_gauche_deg
     direction_droite_deg: -29 # position du servo pour angle_max_droite_deg
     watchdog_ms: 500
-    fourche_filtre_us: 30
+    fourche_filtre_us: 100
     kp_avant: 0.050
     kp_arriere: 0.050
     ti_avant: 0.480

@@ -12,8 +12,8 @@ from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import Range
 
 
-MAX_BACKUP_SPEED = 0.10
-BACKUP_COMMAND_TIMEOUT_S = 0.25
+MAX_REVERSE_SPEED = 0.10
+REVERSE_COMMAND_TIMEOUT_S = 0.25
 
 
 class SonarBackupGuard(Node):
@@ -27,24 +27,42 @@ class SonarBackupGuard(Node):
             raise ValueError('Les paramètres du sonar arrière sont invalides.')
 
         self.sonar = None
-        self.backup = None
+        self.pending_reverse = None
+        self.recovery_active = False
         self.output = self.create_publisher(Twist, 'cmd_vel', 1)
-        self.create_subscription(Twist, 'cmd_vel_collision_checked', self.forward, 1)
-        self.create_subscription(Twist, 'cmd_vel_backup', self.reverse, 1)
+        self.create_subscription(Twist, 'cmd_vel_collision_checked', self.navigation, 1)
+        self.create_subscription(Twist, 'cmd_vel_backup', self.recovery, 1)
         self.create_subscription(Range, 'range', self.receive_range, qos_profile_sensor_data)
-        self.create_timer(0.05, self.check_backup, clock=Clock(clock_type=ClockType.STEADY_TIME))
+        self.create_timer(0.05, self.check_reverse, clock=Clock(clock_type=ClockType.STEADY_TIME))
 
-    def forward(self, message):
-        if self.backup is None:
-            self.output.publish(message if message.linear.x >= 0.0 else Twist())
+    def navigation(self, message):
+        if self.recovery_active:
+            return
 
-    def reverse(self, message):
-        if isfinite(message.linear.x) and message.linear.x < 0.0:
-            self.backup = (max(message.linear.x, -MAX_BACKUP_SPEED), monotonic())
-            self.check_backup()
+        speed = message.linear.x
+        rotation = message.angular.z
+        if isfinite(speed) and speed < 0.0 and isfinite(rotation):
+            self.request_reverse(speed, rotation)
         else:
-            self.backup = None
+            self.pending_reverse = None
+            self.output.publish(message if isfinite(speed) and speed >= 0.0 else Twist())
+
+    def recovery(self, message):
+        speed = message.linear.x
+        self.recovery_active = isfinite(speed) and speed < 0.0
+        if self.recovery_active:
+            self.request_reverse(speed, 0.0)
+        else:
+            self.pending_reverse = None
             self.output.publish(Twist())
+
+    def request_reverse(self, speed, rotation):
+        command = Twist()
+        command.linear.x = max(speed, -MAX_REVERSE_SPEED)
+        # Préserver le rayon de braquage si la vitesse est plafonnée.
+        command.angular.z = rotation * (command.linear.x / speed)
+        self.pending_reverse = (command, monotonic())
+        self.check_reverse()
 
     def receive_range(self, message):
         stamp = message.header.stamp
@@ -56,22 +74,23 @@ class SonarBackupGuard(Node):
                 and isfinite(value) and self.clearance < value
                 and 0 < message.min_range <= value <= message.max_range):
             self.sonar = (stamp_ns, monotonic())
-        self.check_backup()
+        self.check_reverse()
 
-    def check_backup(self):
-        if self.backup is None:
+    def check_reverse(self):
+        if self.pending_reverse is None:
             return
 
         now = monotonic()
-        speed, command_received = self.backup
+        requested, command_received = self.pending_reverse
         command = Twist()
-        if now - command_received >= BACKUP_COMMAND_TIMEOUT_S:
-            self.backup = None
+        if now - command_received >= REVERSE_COMMAND_TIMEOUT_S:
+            self.pending_reverse = None
+            self.recovery_active = False
         elif self.sonar is not None:
             stamp_ns, range_received = self.sonar
             age = (self.get_clock().now().nanoseconds - stamp_ns) / 1e9
             if 0 <= age < self.timeout and now - range_received < self.timeout:
-                command.linear.x = speed
+                command = requested
 
         self.output.publish(command)
 
