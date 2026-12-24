@@ -1,36 +1,46 @@
 <root BTCPP_format="4" main_tree_to_execute="MainTree">
   <BehaviorTree ID="MainTree">
     <RecoveryNode number_of_retries="1" name="NavigateRecovery">
-      <ReactiveSequence name="FollowUnlessCollisionPersists">
-        <Inverter>
-          <CollisionMonitorTimeout wait_seconds="1.0" blocked="{collision_blocked}" timed_out="{collision_timed_out}"/>
-        </Inverter>
-        <PipelineSequence name="NavigateWithPathValidation">
-          <ControllerSelector selected_controller="{selected_controller}" default_controller="FollowPath" topic_name="controller_selector"/>
-          <PlannerSelector selected_planner="{selected_planner}" default_planner="GridBased" topic_name="planner_selector"/>
-          <RateController hz="1.0">
-            <Fallback name="ReusePathOrPlan">
-              <ReactiveSequence name="CheckCurrentPath">
-                <Inverter>
-                  <GlobalUpdatedGoal/>
-                </Inverter>
-                <Fallback>
-                  <ScriptCondition code="collision_blocked"/>
-                  <IsPathValid path="{path}"/>
-                </Fallback>
-              </ReactiveSequence>
-              <RecoveryNode number_of_retries="1" name="PlanPath">
-                <ComputePathToPose goal="{goal}" path="{path}" planner_id="{selected_planner}" error_code_id="{compute_path_error_code}"/>
-                <Sequence>
-                  <WouldAPlannerRecoveryHelp error_code="{compute_path_error_code}"/>
-                  <ClearEntireCostmap name="ClearGlobalCostmap-Context" service_name="global_costmap/clear_entirely_global_costmap"/>
-                </Sequence>
-              </RecoveryNode>
-            </Fallback>
-          </RateController>
-          <FollowPath path="{path}" controller_id="{selected_controller}" error_code_id="{follow_path_error_code}"/>
-        </PipelineSequence>
-      </ReactiveSequence>
+      <RecoveryNode number_of_retries="1" name="TryOneAlternativePath">
+        <ReactiveSequence name="FollowUnlessCollisionPersists">
+          <Inverter>
+            <CollisionMonitorTimeout wait_seconds="1.0" blocked="{collision_blocked}" timed_out="{collision_timed_out}"/>
+          </Inverter>
+          <PipelineSequence name="NavigateWithPathValidation">
+            <ControllerSelector selected_controller="{selected_controller}" default_controller="FollowPath" topic_name="controller_selector"/>
+            <PlannerSelector selected_planner="{selected_planner}" default_planner="GridBased" topic_name="planner_selector"/>
+            <RateController hz="1.0">
+              <Fallback name="ReusePathOrPlan">
+                <ReactiveSequence name="CheckCurrentPath">
+                  <Inverter>
+                    <GlobalUpdatedGoal/>
+                  </Inverter>
+                  <Fallback>
+                    <ScriptCondition code="collision_blocked"/>
+                    <IsPathValid path="{path}"/>
+                  </Fallback>
+                </ReactiveSequence>
+                <RecoveryNode number_of_retries="1" name="PlanPath">
+                  <ComputePathToPose goal="{goal}" path="{path}" planner_id="{selected_planner}" error_code_id="{compute_path_error_code}"/>
+                  <Sequence>
+                    <WouldAPlannerRecoveryHelp error_code="{compute_path_error_code}"/>
+                    <ClearEntireCostmap name="ClearGlobalCostmap-Context" service_name="global_costmap/clear_entirely_global_costmap"/>
+                  </Sequence>
+                </RecoveryNode>
+              </Fallback>
+            </RateController>
+            <FollowPath path="{path}" controller_id="{selected_controller}" error_code_id="{follow_path_error_code}"/>
+          </PipelineSequence>
+        </ReactiveSequence>
+        <Sequence name="FindDifferentPathIfBlockedPathIsInvalid">
+          <ScriptCondition code="collision_timed_out"/>
+          <Inverter>
+            <IsPathValid path="{path}"/>
+          </Inverter>
+          <ComputePathToPose goal="{goal}" path="{candidate_path}" planner_id="{selected_planner}" error_code_id="{compute_path_error_code}"/>
+          <AcceptDifferentPath current="{path}" candidate="{candidate_path}" path="{path}"/>
+        </Sequence>
+      </RecoveryNode>
       <Sequence>
         <Fallback>
           <ScriptCondition code="collision_timed_out"/>
@@ -39,13 +49,6 @@
         </Fallback>
         <ReactiveFallback>
           <GoalUpdated/>
-          <Sequence name="TryNewPathIfBlockedPathIsInvalid">
-            <ScriptCondition code="collision_timed_out"/>
-            <Inverter>
-              <IsPathValid path="{path}"/>
-            </Inverter>
-            <ComputePathToPose goal="{goal}" path="{path}" planner_id="{selected_planner}" error_code_id="{compute_path_error_code}"/>
-          </Sequence>
           <BackUp backup_dist="-0.15" backup_speed="0.10" time_allowance="3.0" error_code_id="{backup_error_code}"/>
         </ReactiveFallback>
       </Sequence>

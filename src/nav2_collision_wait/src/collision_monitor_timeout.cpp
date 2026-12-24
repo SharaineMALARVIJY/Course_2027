@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <optional>
@@ -7,6 +8,7 @@
 #include "behaviortree_cpp/condition_node.h"
 #include "geometry_msgs/msg/twist.hpp"
 #include "nav2_msgs/msg/collision_monitor_state.hpp"
+#include "nav_msgs/msg/path.hpp"
 #include "rclcpp/rclcpp.hpp"
 
 namespace nav2_collision_wait
@@ -102,9 +104,63 @@ private:
   std::optional<Clock::time_point> blocked_since_;
 };
 
+class AcceptDifferentPath : public BT::ConditionNode
+{
+public:
+  using Path = nav_msgs::msg::Path;
+
+  AcceptDifferentPath(const std::string & name, const BT::NodeConfig & config)
+  : BT::ConditionNode(name, config) {}
+
+  static BT::PortsList providedPorts()
+  {
+    return {
+      BT::InputPort<Path>("current"),
+      BT::InputPort<Path>("candidate"),
+      BT::OutputPort<Path>("path")
+    };
+  }
+
+  BT::NodeStatus tick() override
+  {
+    const auto current = getInput<Path>("current");
+    const auto candidate = getInput<Path>("candidate");
+    if (!current || !candidate || candidate->poses.empty() ||
+      current->header.frame_id != candidate->header.frame_id)
+    {
+      return BT::NodeStatus::FAILURE;
+    }
+
+    // Le planificateur réhorodate le chemin même si sa géométrie est identique.
+    if (std::equal(
+        current->poses.begin(), current->poses.end(),
+        candidate->poses.begin(), candidate->poses.end(),
+        [](const auto & a, const auto & b) {return samePose(a.pose, b.pose);}))
+    {
+      return BT::NodeStatus::FAILURE;
+    }
+
+    setOutput("path", *candidate);
+    return BT::NodeStatus::SUCCESS;
+  }
+
+private:
+  static bool samePose(const geometry_msgs::msg::Pose & a, const geometry_msgs::msg::Pose & b)
+  {
+    const auto yaw = [](const auto & q) {
+        return std::atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z));
+      };
+    const double separation = std::hypot(a.position.x - b.position.x, a.position.y - b.position.y);
+    // Le sinus du demi-angle compare aussi correctement autour de ±pi.
+    return separation <= 0.001 && std::abs(std::sin((yaw(a.orientation) - yaw(b.orientation)) / 2.0))
+           <= 0.0005;
+  }
+};
+
 }  // namespace nav2_collision_wait
 
 BT_REGISTER_NODES(factory)
 {
   factory.registerNodeType<nav2_collision_wait::CollisionMonitorTimeout>("CollisionMonitorTimeout");
+  factory.registerNodeType<nav2_collision_wait::AcceptDifferentPath>("AcceptDifferentPath");
 }

@@ -79,9 +79,10 @@ seule source de commandes de conduite à la fois. Nav2 vérifie la trajectoire
 à 1 Hz et la recalcule si elle devient invalide ou si l'objectif change.
 Si le Collision Monitor ramène une consigne de mouvement à zéro, Nav2
 garde la trajectoire et laisse une seconde à l’obstacle pour se déplacer.
-Passé ce délai, il interrompt le suivi. Il essaie un nouveau plan si
-la trajectoire a été invalidée, puis le dégagement si la planification
-ne peut pas résoudre le blocage. En dehors de ce cas, le contrôleur
+Passé ce délai, il interrompt le suivi. Il essaie une autre trajectoire
+si le chemin a été invalidé. Il déclenche le dégagement si le plan
+recalculé est identique, si le nouveau trajet se bloque à son tour,
+ou si la planification ne fournit pas de trajet. En dehors de ce cas, le contrôleur
 signale un manque de progrès après 4 s avec moins de 10 cm parcourus.
 Le dégagement demande un recul en ligne droite de 15 cm à
 0,10 m/s, avec un délai de 3 s. Le comportement BackUp conserve ses
