@@ -75,8 +75,15 @@ ou corriger la pose estimée par SLAM Toolbox. Le chargement du graphe SLAM
 Toolbox utilise `map_start_pose` dans le YAML de localisation, par défaut
 `[0.0, 0.0, 0.0]` en mètres et radians. Vérifier l’alignement du scan avec
 la carte avant d’envoyer un objectif avec **2D Goal Pose**. Utiliser une
-seule source de commandes de conduite à la fois. Pour un échec récupérable,
-l’arbre de navigation demande un recul en ligne droite de 15 cm à
+seule source de commandes de conduite à la fois. Nav2 vérifie la trajectoire
+à 1 Hz et la recalcule si elle devient invalide ou si l'objectif change.
+Si le Collision Monitor ramène une consigne de mouvement à zéro, Nav2
+garde la trajectoire et laisse une seconde à l’obstacle pour se déplacer.
+Passé ce délai, il interrompt le suivi. Il essaie un nouveau plan si
+la trajectoire a été invalidée, puis le dégagement si la planification
+ne peut pas résoudre le blocage. En dehors de ce cas, le contrôleur
+signale un manque de progrès après 4 s avec moins de 10 cm parcourus.
+Le dégagement demande un recul en ligne droite de 15 cm à
 0,10 m/s, avec un délai de 3 s. Le comportement BackUp conserve ses
 vérifications de la costmap locale. Les trajectoires Reeds–Shepp peuvent
 aussi inclure des reculs avec braquage. Elles passent par le Collision
