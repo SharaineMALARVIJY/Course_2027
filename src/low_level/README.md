@@ -18,7 +18,7 @@ git clone --branch stm32-and-low-level https://github.com/SharaineMALARVIJY/Cour
 cd ~/ros2_ws
 source /opt/ros/jazzy/setup.bash
 vcs import --skip-existing src < dependencies.repos
-bash scripts/apply_rplidar_patch.sh
+bash src/low_level/scripts/apply_rplidar_patch.sh
 rosdep install --from-paths src/low_level src/high_level src/rplidar_ros --ignore-src -y
 colcon build --symlink-install --packages-up-to low_level high_level
 source install/setup.bash
@@ -242,13 +242,13 @@ Les plages ci-dessous sont celles acceptées par le bridge.
 
 ## Portée minimale du RPLIDAR C1 de Sorbonne1
 
-Le [correctif du pilote](../../docs/rplidar-c1-range-min-8cm.patch) règle
+Le [correctif du pilote](scripts/rplidar-c1-range-min-8cm.patch) règle
 `/scan.range_min` à 0,08 m sur la révision `24cc9b6` de `rplidar_ros`.
 Depuis le workspace de la Pi, après avoir chargé ROS Jazzy, appliquer le
 correctif si nécessaire puis reconstruire le pilote et `high_level`.
 
 ```sh
-bash scripts/apply_rplidar_patch.sh
+bash src/low_level/scripts/apply_rplidar_patch.sh
 colcon build --symlink-install --packages-select rplidar_ros high_level
 ```
 

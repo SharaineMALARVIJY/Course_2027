@@ -109,6 +109,22 @@ AMCL si la mission est en mode `external` et que `localizer:=` est omis.
 le lidar et l’odométrie, sélectionner `odom` comme **Fixed Frame** et
 décocher l’affichage **Carte**.
 
+## Enregistrer un essai Nav2
+
+Sur le Mac, lancer l’enregistrement dans un terminal ROS sur le même domaine
+que la Pi avant l’essai.
+
+```sh
+ros2 launch high_level record_navigation.launch.py
+```
+
+Le bag est créé sous `~/ros2_ws/bags/` avec un nom daté automatiquement.
+Utiliser `output:=/chemin/essai` pour choisir un autre dossier. Arrêter avec **Ctrl+C** pour finaliser le bag.
+L’enregistrement inclut `/plan`, les commandes avant et après le Collision
+Monitor, les deux costmaps et leurs mises à jour, les empreintes, les TF,
+l’odométrie et les mesures lidar, sonar et STM32. Les topics des nœuds
+lancés après le début de l’enregistrement sont découverts automatiquement.
+
 ## Téléopération clavier
 
 Avec le [bridge démarré](../low_level/README.md#démarrer-et-vérifier),

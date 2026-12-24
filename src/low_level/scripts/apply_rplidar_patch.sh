@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-repo_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+repo_dir=$(cd -- "$script_dir/../../.." && pwd)
 driver="$repo_dir/src/rplidar_ros"
-patch="$repo_dir/docs/rplidar-c1-range-min-8cm.patch"
+patch="$script_dir/rplidar-c1-range-min-8cm.patch"
 
 if [[ ! -f "$driver/src/rplidar_node.cpp" ]]; then
     printf '%s\n' 'Importer rplidar_ros avec vcs import avant d’appliquer le correctif.' >&2
