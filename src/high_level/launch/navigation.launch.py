@@ -16,9 +16,9 @@ from high_level.mission_launch import localization_arguments, mission_argument
 SERVEURS = (
     ('nav2_controller', 'controller_server', [('cmd_vel', 'cmd_vel_nav')]),
     ('nav2_planner', 'planner_server', []),
-    ('nav2_behaviors', 'behavior_server', [('cmd_vel', 'cmd_vel_nav')]),
+    ('nav2_behaviors', 'behavior_server', [('cmd_vel', 'cmd_vel_backup')]),
     ('nav2_velocity_smoother', 'velocity_smoother', [('cmd_vel', 'cmd_vel_nav')]),
-    ('nav2_collision_monitor', 'collision_monitor', []),
+    ('nav2_collision_monitor', 'collision_monitor', [('cmd_vel', 'cmd_vel_collision_checked')]),
     ('nav2_bt_navigator', 'bt_navigator', []),
 )
 
@@ -33,6 +33,8 @@ def demarrer(context):
     attente = Node(package='high_level', executable='wait_for_localization',
                    parameters=[params, clock], output='screen')
     navigation = [
+        Node(package='high_level', executable='sonar_backup_guard',
+             parameters=[params, clock], output='screen'),
         *[Node(package=package, executable=serveur, name=serveur, parameters=[params, clock],
                remappings=remappings, output='screen') for package, serveur, remappings in SERVEURS],
         Node(package='nav2_lifecycle_manager', executable='lifecycle_manager',

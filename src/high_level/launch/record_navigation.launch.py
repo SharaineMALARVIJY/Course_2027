@@ -12,7 +12,7 @@ TOPICS = (
     '/stm32', '/odom', '/tf', '/tf_static', '/scan', '/range',
     '/initialpose', '/amcl_pose', '/pose', '/map', '/goal_pose', '/plan',
     '/cmd_vel_nav', '/cmd_vel_smoothed', '/cmd_vel', '/cmd_ackermann',
-    '/collision_monitor_state', '/cpu_usage',
+    '/cmd_vel_collision_checked', '/cmd_vel_backup', '/collision_monitor_state', '/cpu_usage',
     '/global_costmap/costmap', '/global_costmap/costmap_updates',
     '/global_costmap/published_footprint',
     '/local_costmap/costmap', '/local_costmap/costmap_updates',

@@ -28,7 +28,7 @@
         </Fallback>
         <ReactiveFallback>
           <GoalUpdated/>
-          <BackUp backup_dist="-0.15" backup_speed="0.10" error_code_id="{backup_error_code}"/>
+          <BackUp backup_dist="-0.15" backup_speed="0.10" time_allowance="3.0" error_code_id="{backup_error_code}"/>
         </ReactiveFallback>
       </Sequence>
     </RecoveryNode>

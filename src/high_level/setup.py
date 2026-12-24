@@ -24,6 +24,7 @@ setup(
             'teleop = high_level.teleop:main',
             'save_map = high_level.save_map:main',
             'wait_for_localization = high_level.wait_for_localization:main',
+            'sonar_backup_guard = high_level.sonar_backup_guard:main',
         ],
     },
 )

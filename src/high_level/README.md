@@ -76,8 +76,19 @@ Toolbox utilise `map_start_pose` dans le YAML de localisation, par défaut
 `[0.0, 0.0, 0.0]` en mètres et radians. Vérifier l’alignement du scan avec
 la carte avant d’envoyer un objectif avec **2D Goal Pose**. Utiliser une
 seule source de commandes de conduite à la fois. Pour un échec récupérable,
-l’arbre de navigation peut faire reculer la voiture de 15 cm à 0,10 m/s
-avant de retenter la navigation.
+l’arbre de navigation demande un recul en ligne droite de 15 cm à
+0,10 m/s, avec un délai de 3 s. Le comportement BackUp conserve ses
+vérifications de la costmap locale. Le nœud `sonar_backup_guard` autorise
+sa consigne si `/range` publie depuis `sonar_link` une distance valide
+de plus de 30 cm, horodatée depuis moins de 250 ms. Sinon la consigne est
+nulle. La marche avant continue de passer par le Collision Monitor et son
+lidar. Les seuils de recul sont dans `nav2_ackermann.yaml`.
+
+Les distances du sonar restent celles du STM32. Le seuil s’applique aux
+mesures valides reçues. Une absence d’écho rejetée par le firmware ne
+permet pas le recul. Avant d’utiliser le dégagement sur piste, contrôler
+la mesure et l'arrêt face à un obstacle arrière, y compris aux coins,
+ainsi que la perte du topic `/range`.
 
 ### Configurer la mission
 
