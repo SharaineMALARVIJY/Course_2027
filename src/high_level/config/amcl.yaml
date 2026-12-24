@@ -4,4 +4,6 @@ amcl:
     global_frame_id: map
     odom_frame_id: odom
     scan_topic: scan
+    update_min_d: 0.08
+    update_min_a: 0.10
     robot_model_type: nav2_amcl::DifferentialMotionModel  # Modèles intégrés : DifferentialMotionModel | OmniMotionModel (préfixe nav2_amcl::).

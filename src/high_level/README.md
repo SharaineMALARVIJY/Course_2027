@@ -122,7 +122,13 @@ Le bag est créé sous `~/ros2_ws/bags/` avec un nom daté automatiquement.
 Utiliser `output:=/chemin/essai` pour choisir un autre dossier. Arrêter avec **Ctrl+C** pour finaliser le bag.
 L’enregistrement inclut `/plan`, les commandes avant et après le Collision
 Monitor, les deux costmaps et leurs mises à jour, les empreintes, les TF,
-l’odométrie et les mesures lidar, sonar et STM32. Les topics des nœuds
+l’odométrie et les mesures lidar, sonar et STM32. Le bag inclut aussi
+`/collision_monitor_state` et `/cpu_usage`.
+
+Pour enregistrer la charge CPU de la Pi, lancer sur celle-ci
+`ros2 run high_level cpu_monitor`. Le nœud publie à 1 Hz l’utilisation
+CPU totale et par cœur, avec l’horodatage de la Pi. Le bag peut être lancé
+sur le Mac. Les topics des nœuds
 lancés après le début de l’enregistrement sont découverts automatiquement.
 
 ## Téléopération clavier

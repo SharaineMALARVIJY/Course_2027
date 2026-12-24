@@ -103,7 +103,7 @@ global_costmap:
           raytrace_max_range: 3.0
       inflation_layer:
         plugin: nav2_costmap_2d::InflationLayer
-        inflation_radius: 0.33
+        inflation_radius: 0.35
         cost_scaling_factor: 3.0
 
 behavior_server:
@@ -123,7 +123,7 @@ velocity_smoother:
     scale_velocities: true
     feedback: OPEN_LOOP  # OPEN_LOOP (dernière consigne) | CLOSED_LOOP (odométrie).
     max_velocity: [0.3, 0.0, 0.34]
-    min_velocity: [-0.10, 0.0, -0.34]
+    min_velocity: [-0.30, 0.0, -0.34]
     max_accel: [0.5, 0.0, 1.0]
     max_decel: [-0.5, 0.0, -1.0]
     velocity_timeout: 0.4
@@ -135,6 +135,7 @@ collision_monitor:
     odom_frame_id: odom
     cmd_vel_in_topic: cmd_vel_smoothed
     cmd_vel_out_topic: cmd_vel
+    state_topic: /collision_monitor_state
     polygons: [FootprintApproach]
     FootprintApproach:
       type: polygon  # polygon | circle | velocity_polygon.

@@ -23,6 +23,7 @@ setup(
         'console_scripts': [
             'teleop = high_level.teleop:main',
             'save_map = high_level.save_map:main',
+            'cpu_monitor = high_level.cpu_monitor:main',
             'wait_for_localization = high_level.wait_for_localization:main',
         ],
     },
