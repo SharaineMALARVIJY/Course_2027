@@ -19,11 +19,9 @@ REVERSE_COMMAND_TIMEOUT_S = 0.25
 class SonarBackupGuard(Node):
     def __init__(self):
         super().__init__('sonar_backup_guard')
-        self.clearance = self.declare_parameter('rear_clearance_m', 0.30).value
         self.timeout = self.declare_parameter('sonar_timeout_s', 0.25).value
         self.frame = self.declare_parameter('sonar_frame', 'sonar_link').value
-        if not (isfinite(self.clearance) and self.clearance > 0
-                and isfinite(self.timeout) and self.timeout > 0 and self.frame):
+        if not (isfinite(self.timeout) and self.timeout > 0 and self.frame):
             raise ValueError('Les paramètres du sonar arrière sont invalides.')
 
         self.sonar = None
@@ -71,7 +69,7 @@ class SonarBackupGuard(Node):
         self.sonar = None
         if (stamp_ns > 0 and message.header.frame_id == self.frame
                 and message.radiation_type == Range.ULTRASOUND
-                and isfinite(value) and self.clearance < value
+                and isfinite(value)
                 and 0 < message.min_range <= value <= message.max_range):
             self.sonar = (stamp_ns, monotonic())
         self.check_reverse()

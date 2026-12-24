@@ -90,14 +90,12 @@ aussi inclure des reculs avec braquage. Elles passent par le Collision
 Monitor et son lidar, puis par le contrôle du sonar pour les consignes
 de recul. Le nœud `sonar_backup_guard` limite les deux types de recul à
 0,10 m/s et les autorise si `/range` publie depuis `sonar_link` une
-distance valide de plus de 30 cm, horodatée depuis moins de 250 ms.
-Sinon la consigne est nulle. Les seuils sont dans `nav2_ackermann.yaml`.
+distance dans la plage du sonar, horodatée depuis moins de 250 ms.
+Sinon la consigne est nulle. La limite d’âge est dans `nav2_ackermann.yaml`.
 
-Les distances du sonar restent celles du STM32. Le seuil s’applique aux
-mesures valides reçues. Une absence d’écho rejetée par le firmware ne
-permet pas le recul. Avant d’utiliser le dégagement sur piste, contrôler
-la mesure et l'arrêt face à un obstacle arrière, y compris aux coins,
-ainsi que la perte du topic `/range`.
+Les distances du sonar restent celles du STM32. Une absence d’écho
+rejetée par le firmware ne permet pas le recul. Le sonar ne déclenche
+plus de coupure sur une distance valide proche d’un obstacle.
 
 ### Configurer la mission
 

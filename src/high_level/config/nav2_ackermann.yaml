@@ -131,7 +131,6 @@ velocity_smoother:
 
 sonar_backup_guard:
   ros__parameters:
-    rear_clearance_m: 0.30
     sonar_timeout_s: 0.25
     sonar_frame: sonar_link
 
