@@ -1,0 +1,9 @@
+diff --git a/src/rplidar_node.cpp b/src/rplidar_node.cpp
+--- a/src/rplidar_node.cpp
++++ b/src/rplidar_node.cpp
+@@ -255,4 +255,4 @@
+         scan_msg->scan_time = scan_time;
+         scan_msg->time_increment = scan_time / (double)(node_count-1);
+-        scan_msg->range_min = 0.15;
++        scan_msg->range_min = 0.08;
+         scan_msg->range_max = max_distance;//8.0;

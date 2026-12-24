@@ -195,6 +195,14 @@ Voir la [procédure de calibration](../src/low_level/README.md#calibrer-les-angl
 | Demande d’avance ou d’arrêt depuis le recul | Ralentit par poussée avant, termine en roue libre et rejoint le neutre. Désarmement supplémentaire uniquement en l’absence de poussée. |
 | Consigne nulle en marche avant | Freine ou laisse rouler si la correction est trop faible. La préparation éventuelle du recul reste mémorisée. |
 
+### Récupérer la direction HerkuleX
+
+Propulsion coupée, couper puis rétablir l’alimentation du servo de direction.
+Une fois le servo alimenté, réinitialiser le STM32. Le STM32 active le couple
+et demande le centrage au démarrage. Vérifier que la direction répond des
+deux côtés avant de reprendre les essais. L’origine du blocage après `Ctrl+C`
+reste à déterminer.
+
 ### Périphériques I²C
 
 L’IMU, le sonar et l’écran partagent le bus. Si le bus ou le contrôleur

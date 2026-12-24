@@ -42,6 +42,7 @@ planner_server:
       plugin: nav2_smac_planner::SmacPlannerHybrid
       motion_model_for_search: REEDS_SHEPP  # DUBIN (avant) | REEDS_SHEPP (avant et arrière).
       minimum_turning_radius: 0.9
+      lookup_table_size: 8.0  # Fenêtre du cache de distances Reeds–Shepp, en mètres.
       tolerance: 0.20
       allow_unknown: false
 

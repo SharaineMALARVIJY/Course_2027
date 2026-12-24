@@ -239,6 +239,21 @@ Les plages ci-dessous sont celles acceptées par le bridge.
 | `sonar_actif` | Active la lecture du SRF10. Booléen. |
 | `telemetrie_debug` | Ajoute les données de propulsion publiées sur `/stm32_debug`. Booléen. |
 
+## Portée minimale du RPLIDAR C1 de Sorbonne1
+
+Le [correctif du pilote](../../docs/rplidar-c1-range-min-8cm.patch) règle
+`/scan.range_min` à 0,08 m sur la révision `24cc9b6` de `rplidar_ros`.
+Depuis le workspace de la Pi, après avoir chargé ROS Jazzy, appliquer le
+correctif si nécessaire puis reconstruire le pilote et `high_level`.
+
+```sh
+patch_file="$PWD/docs/rplidar-c1-range-min-8cm.patch"
+if ! git -C src/rplidar_ros apply --reverse --check "$patch_file" 2>/dev/null; then
+  git -C src/rplidar_ros apply "$patch_file"
+fi
+colcon build --symlink-install --packages-select rplidar_ros high_level
+```
+
 ## Calibrer les angles maximaux de direction
 
 Suivre le [guide de calibration des angles maximaux](README_calibration_direction_max.md)
