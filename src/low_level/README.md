@@ -18,6 +18,7 @@ git clone --branch stm32-and-low-level https://github.com/SharaineMALARVIJY/Cour
 cd ~/ros2_ws
 source /opt/ros/jazzy/setup.bash
 vcs import --skip-existing src < dependencies.repos
+bash scripts/apply_rplidar_patch.sh
 rosdep install --from-paths src/low_level src/high_level src/rplidar_ros --ignore-src -y
 colcon build --symlink-install --packages-up-to low_level high_level
 source install/setup.bash
@@ -247,10 +248,7 @@ Depuis le workspace de la Pi, après avoir chargé ROS Jazzy, appliquer le
 correctif si nécessaire puis reconstruire le pilote et `high_level`.
 
 ```sh
-patch_file="$PWD/docs/rplidar-c1-range-min-8cm.patch"
-if ! git -C src/rplidar_ros apply --reverse --check "$patch_file" 2>/dev/null; then
-  git -C src/rplidar_ros apply "$patch_file"
-fi
+bash scripts/apply_rplidar_patch.sh
 colcon build --symlink-install --packages-select rplidar_ros high_level
 ```
 
