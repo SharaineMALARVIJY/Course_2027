@@ -14,7 +14,7 @@ Sur une Pi où Jazzy, Git, `vcs`, `colcon` et un `rosdep` initialisé sont
 disponibles, cloner le dépôt dans `~/ros2_ws` s’il n’y est pas déjà.
 
 ```sh
-git clone --branch stm32-and-low-level https://github.com/SharaineMALARVIJY/Course_2027.git ~/ros2_ws
+git clone --branch main https://github.com/SharaineMALARVIJY/Course_2027.git ~/ros2_ws
 cd ~/ros2_ws
 source /opt/ros/jazzy/setup.bash
 vcs import --skip-existing src < dependencies.repos
@@ -58,6 +58,32 @@ ros2 topic echo --once /bridge_stm32/profil_applique
 Avec le réglage standard, `/stm32` publie autour de 40 Hz.
 Une fois le profil confirmé, utiliser la [téléopération clavier](../high_level/README.md)
 ou un autre producteur de commandes Ackermann.
+
+## Caméra 3D optionnelle
+
+Le lancement du véhicule désactive la RealSense D435i par défaut.
+Pour l'utiliser, installer le pilote référencé dans
+[`dependencies.repos`](../../dependencies.repos) après l'import `vcs` et la
+compilation de base décrits plus haut. Depuis la racine du workspace, lancer
+
+```sh
+rosdep install --from-paths src/realsense-ros src/rgbd_perception --ignore-src -y
+colcon build --symlink-install --packages-up-to realsense2_camera rgbd_perception
+source install/setup.bash
+```
+
+Choisir un seul mode de démarrage.
+
+| Mode | Commande |
+| --- | --- |
+| Véhicule avec caméra | `ros2 launch low_level car_bringup.launch.py enable_rgbd:=true` |
+| Caméra seule | `ros2 launch low_level realsense_debug.launch.py` |
+
+Les deux modes activent la couleur, la profondeur alignée, la synchronisation
+et le nuage coloré sur `/camera/camera/depth/color/points`.
+Le [diagnostic de distance](../rgbd_perception/README.md) utilise les repères
+du pilote. Pour exprimer les points dans `base_link`, il faudra mesurer la pose
+de la caméra sur la voiture et publier la transformation vers `camera_link`.
 
 ## Fonctionnement du bridge STM32
 

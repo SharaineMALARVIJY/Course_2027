@@ -3,13 +3,35 @@
 import os
 
 from launch import LaunchDescription
-from launch.actions import IncludeLaunchDescription
+from launch.actions import (
+    DeclareLaunchArgument, GroupAction, IncludeLaunchDescription, OpaqueFunction,
+)
+from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from ament_index_python.packages import get_package_share_directory
 
 
+def include_rgbd(_context):
+    # Différer l'inclusion pour que ROS puisse inspecter le lancement sans le pilote.
+    path = os.path.join(
+        get_package_share_directory('low_level'), 'launch', 'realsense_debug.launch.py'
+    )
+    return [IncludeLaunchDescription(PythonLaunchDescriptionSource(path))]
+
+
 def generate_launch_description():
+    enable_rgbd = DeclareLaunchArgument(
+        'enable_rgbd', default_value='false',
+        description='Démarrer la caméra RealSense D435i avec la voiture.',
+    )
+    # Le pilote réutilise le nom enable_rgbd pour son propre topic combiné.
+    rgbd = GroupAction(
+        condition=IfCondition(LaunchConfiguration('enable_rgbd')),
+        forwarding=False,
+        actions=[OpaqueFunction(function=include_rgbd)],
+    )
 
     rplidar_launch = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
@@ -73,7 +95,9 @@ def generate_launch_description():
     )
 
     return LaunchDescription([
+        enable_rgbd,
         rplidar_launch,
+        rgbd,
         covapsy_node,
         static_tf_base_link,
         static_tf_laser,
