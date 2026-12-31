@@ -16,13 +16,17 @@ rosidl_generate_interfaces(${PROJECT_NAME}
 install(PROGRAMS
   low_level/bridge_stm32.py
   low_level/odom.py
-  low_level/calibration_direction.py
-  low_level/calibration_direction_max.py
   low_level/calibration_propulsion1.py
   low_level/calibration_propulsion2.py
-  low_level/calibration_propulsion3.py
   DESTINATION lib/${PROJECT_NAME}
 )
+# Conserver les noms des commandes ROS documentées après le renommage des scripts.
+install(PROGRAMS low_level/calibration_direction1.py
+  DESTINATION lib/${PROJECT_NAME} RENAME calibration_direction_max.py)
+install(PROGRAMS low_level/calibration_direction2.py
+  DESTINATION lib/${PROJECT_NAME} RENAME calibration_direction.py)
+install(PROGRAMS low_level/validation_propulsion.py
+  DESTINATION lib/${PROJECT_NAME} RENAME calibration_propulsion3.py)
 install(DIRECTORY low_level/modules
   DESTINATION lib/${PROJECT_NAME}
   FILES_MATCHING PATTERN "*.py"

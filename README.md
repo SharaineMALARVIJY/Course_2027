@@ -41,11 +41,18 @@ ros2 run car_rosconfr dial_nav_blue
 ros2 run car_rosconfr simple_reactive_with_recovery_node
 ```
 
+### Caméra 3D de la voiture jaune
+
+Lancer `ros2 launch webots_sim webots_sim_rgbd.launch.py` pour obtenir la couleur,
+la profondeur et le nuage de points. Le [diagnostic RGB-D](src/rgbd_perception/README.md)
+permet de vérifier la distance devant la caméra.
+
 ## Voiture réelle
 
 | Besoin | Guide |
 | --- | --- |
 | Installer les paquets sur la Raspberry Pi, démarrer le lidar et le bridge, vérifier la télémétrie ou calibrer le véhicule | [Interface ROS 2 · low_level](src/low_level/README.md) |
+| Démarrer la RealSense D435i seule ou avec le véhicule | [Caméra 3D optionnelle](src/low_level/README.md#caméra-3d-optionnelle) |
 | Piloter au clavier | [Téléopération · high_level](src/high_level/README.md) |
 | Compiler ou flasher la carte, comprendre l’asservissement et les conversions des capteurs | [Firmware STM32](stm32/README.md) |
 | Identifier une référence matérielle | [Composants des voitures](docs/car%20components.md) |
